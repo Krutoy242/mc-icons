@@ -1,18 +1,70 @@
+import type { Statement } from 'better-sqlite3'
 import crypto from 'node:crypto'
-import { constants, mkdirSync } from 'node:fs'
-import { copyFile } from 'node:fs/promises'
+import { constants, mkdirSync, statSync } from 'node:fs'
 
+import { copyFile } from 'node:fs/promises'
 import { join, resolve as pathResolve } from 'node:path'
 import FastGlob from 'fast-glob'
 import sharp from 'sharp'
 import { chunk } from '../lib/fp.js'
 import { PROJECT_ROOT } from '../lib/projectRoot.js'
 import { asset } from './assets.js'
+import { getHashCacheDb } from './db.js'
 import { progress } from './progress.js'
 import { tree } from './tree.js'
 
-export function getHash(filePath: string) {
-  return new Promise<string>((resolve, reject) => {
+// ── Hash cache (persistent SQLite, NOT wiped by writeStore) ────────────────
+
+let _cachedGetStmt: Statement<[string, number, number]> | undefined
+
+/** Buffer of pending cache writes — flushed in batches to avoid per-row fsync. */
+const _pendingCache: Array<[string, number, number, string]> = []
+const HASH_CACHE_BATCH_SIZE = 500
+
+function cachedHashGet(filePath: string, mtime: number, size: number): string | undefined {
+  const stmt = (_cachedGetStmt ??= getHashCacheDb().prepare(
+    'SELECT hash FROM hash_cache WHERE source_path = ? AND mtime = ? AND size = ?',
+  ) as Statement<[string, number, number]>)
+  const row = stmt.get(filePath, mtime, size) as { hash: string } | undefined
+  return row?.hash
+}
+
+function cachedHashSet(filePath: string, mtime: number, size: number, hash: string): void {
+  _pendingCache.push([filePath, mtime, size, hash])
+  if (_pendingCache.length >= HASH_CACHE_BATCH_SIZE)
+    flushHashCache()
+}
+
+/** Flush buffered cache entries in a single transaction (one fsync per batch). */
+export function flushHashCache(): void {
+  if (!_pendingCache.length)
+    return
+  const batch = _pendingCache.splice(0)
+  const db = getHashCacheDb()
+  db.transaction(() => {
+    const stmt = db.prepare(
+      'INSERT OR REPLACE INTO hash_cache (source_path, mtime, size, hash) VALUES (?, ?, ?, ?)',
+    )
+    for (const [fp, mt, sz, h] of batch)
+      stmt.run(fp, mt, sz, h)
+  })()
+}
+
+export async function getHash(filePath: string): Promise<string> {
+  // Fast path: check the persistent SQLite cache by source-file identity + mtime + size.
+  try {
+    const stats = statSync(filePath, { throwIfNoEntry: false })
+    if (stats) {
+      const cached = cachedHashGet(filePath, stats.mtimeMs, stats.size)
+      if (cached)
+        return cached
+    }
+  }
+  catch {
+    // stat failed — fall through to the real computation
+  }
+
+  const hash = await new Promise<string>((resolve, reject) => {
     sharp(filePath)
       .resize(16, 16)
       .toBuffer()
@@ -21,6 +73,18 @@ export function getHash(filePath: string) {
       })
       .catch(reject)
   })
+
+  // Populate cache so subsequent runs are fast.
+  try {
+    const stats = statSync(filePath, { throwIfNoEntry: false })
+    if (stats)
+      cachedHashSet(filePath, stats.mtimeMs, stats.size, hash)
+  }
+  catch {
+    // cache write failure is non-fatal
+  }
+
+  return hash
 }
 
 let oldPathHash: { [newImgPath: string]: string } | undefined
@@ -162,4 +226,5 @@ export async function grabImages<T>(
   }
 
   bar?.done({ copied, skipped })
+  flushHashCache()
 }

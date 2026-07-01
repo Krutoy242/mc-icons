@@ -1,5 +1,6 @@
 import type { Database as Db } from 'better-sqlite3'
 import type { Tree } from './types.js'
+import crypto from 'node:crypto'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import Database from 'better-sqlite3'
@@ -8,6 +9,16 @@ import Database from 'better-sqlite3'
 export const DB_PATH = resolve(
   dirname(fileURLToPath(import.meta.url)),
   '../../assets/assets.db',
+)
+
+/**
+ * Machine-local hash cache (dotfile — not committed, not shipped).
+ * Lives alongside the shipped DB but is its own SQLite file so absolute
+ * machine-local paths never leak into the public artifact.
+ */
+export const HASH_CACHE_DB_PATH = resolve(
+  dirname(fileURLToPath(import.meta.url)),
+  '../../assets/.hash_cache.db',
 )
 
 /**
@@ -32,6 +43,7 @@ export const SCHEMA = `
   CREATE TABLE IF NOT EXISTS names    (name TEXT, id TEXT);
   CREATE INDEX IF NOT EXISTS idx_items_se ON items (source, entry);
   CREATE INDEX IF NOT EXISTS idx_nbt_snbt ON nbt (snbt);
+  CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 `
 
 // ──────────────────────────────────────────────────────────────────────────
@@ -55,6 +67,27 @@ export function getWriteDb(): Db {
     writeDb.exec(SCHEMA)
   }
   return writeDb
+}
+
+// ─── Hash cache (machine-local, separate SQLite file) ─────────────────────
+
+let hashCacheDb: Db | undefined
+
+/** Writable connection for the private build-time hash cache. */
+export function getHashCacheDb(): Db {
+  if (!hashCacheDb) {
+    hashCacheDb = new Database(HASH_CACHE_DB_PATH)
+    hashCacheDb.pragma('journal_mode = DELETE')
+    hashCacheDb.exec(`
+      CREATE TABLE IF NOT EXISTS hash_cache (
+        source_path TEXT PRIMARY KEY,
+        mtime      REAL    NOT NULL,
+        size       INTEGER NOT NULL,
+        hash       TEXT    NOT NULL
+      );
+    `)
+  }
+  return hashCacheDb
 }
 
 // ──────────────────────────────────────────────────────────────────────────
@@ -264,4 +297,100 @@ export function writeStore(
 
   // Final exact count (covers the sub-PROGRESS_EVERY remainder).
   onProgress?.(rows)
+}
+
+// ──────────────────────────────────────────────────────────────────────────
+// Store-content digest — cheap "did anything change?" check
+// ──────────────────────────────────────────────────────────────────────────
+
+/**
+ * Deterministic SHA-256 digest of the logical store content. Every row is
+ * serialised in sorted-key order so two stores with identical data produce
+ * the same digest regardless of in-memory insertion order.
+ */
+export function computeStoreDigest(data: Partial<StoreData>): string {
+  const h = crypto.createHash('sha256')
+
+  function append(...parts: string[]) {
+    for (const p of parts) {
+      h.update(p)
+      h.update('\x00')
+    }
+  }
+
+  // images — sorted by imgHash
+  if (data.images) {
+    for (const k of Object.keys(data.images).sort())
+      append(k, data.images[k])
+  }
+
+  // items — flattened to rows, sorted
+  if (data.items) {
+    const rows: string[] = []
+    for (const [source, entries] of Object.entries(data.items)) {
+      for (const [entry, metas] of Object.entries(entries)) {
+        for (const [meta, nbts] of Object.entries(metas)) {
+          for (const [nbtkey, imghash] of Object.entries(nbts))
+            rows.push(`${source}\x01${entry}\x01${meta}\x01${nbtkey}\x01${imghash}`)
+        }
+      }
+    }
+    for (const r of rows.sort())
+      append(r)
+  }
+
+  // nbt — sorted by hash
+  if (data.nbt) {
+    for (const k of Object.keys(data.nbt).sort())
+      append(k, data.nbt[k])
+  }
+
+  // mods — sorted by id
+  if (data.mods) {
+    for (const k of Object.keys(data.mods).sort())
+      append(k, data.mods[k])
+  }
+
+  // modpacks — sorted by shorthand + source
+  if (data.modpacks) {
+    const rows: string[] = []
+    for (const [shorthand, sources] of Object.entries(data.modpacks)) {
+      for (const source of sources.sort())
+        rows.push(`${shorthand}\x01${source}`)
+    }
+    for (const r of rows.sort())
+      append(r)
+  }
+
+  // names — sorted by name + id
+  if (data.names) {
+    for (const k of Object.keys(data.names).sort()) {
+      append(k)
+      for (const id of (data.names[k] as readonly string[]).slice().sort())
+        append(id)
+    }
+  }
+
+  return h.digest('hex')
+}
+
+const _digestGet = /* @__PURE__ */ (() => {
+  let stmt: ReturnType<Db['prepare']> | undefined
+  return () => (stmt ??= getWriteDb().prepare('SELECT value FROM meta WHERE key = ?'))
+})()
+
+const _digestSet = /* @__PURE__ */ (() => {
+  let stmt: ReturnType<Db['prepare']> | undefined
+  return () => (stmt ??= getWriteDb().prepare('INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)'))
+})()
+
+/** Read the previously-stored store digest, or `undefined` if none exists. */
+export function readStoreDigest(): string | undefined {
+  const row = _digestGet().get('store_digest') as { value: string } | undefined
+  return row?.value
+}
+
+/** Persist a new store digest so future `saveAssets` can skip if unchanged. */
+export function writeStoreDigest(digest: string): void {
+  _digestSet().run('store_digest', digest)
 }

@@ -14,3 +14,6 @@ i
 
 # Local machine paths for `pnpm data` (per-developer, never committed)
 mcicons.config.json
+
+# Private build cache (absolute machine-local paths, never shipped)
+assets/.hash_cache.db

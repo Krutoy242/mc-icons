@@ -2,7 +2,7 @@ import type { Tree } from './types.js'
 
 import { statSync } from 'node:fs'
 import { performance } from 'node:perf_hooks'
-import { countStoreRows, DB_PATH, loadFromDb, writeStore } from './db.js'
+import { computeStoreDigest, countStoreRows, DB_PATH, loadFromDb, readStoreDigest, writeStore, writeStoreDigest } from './db.js'
 import { formatBytes, progress } from './progress.js'
 import { tree } from './tree.js'
 
@@ -168,6 +168,17 @@ export async function saveAssets(log?: (...args: any[]) => void) {
 
   const data = store as Parameters<typeof writeStore>[0]
 
+  // Compute a deterministic digest of the logical content.
+  // If it matches what was written last time, skip the rewrite entirely
+  // (avoid pointless file churn and the git-add of an unchanged DB).
+  const digest = computeStoreDigest(data)
+  const prev = readStoreDigest()
+
+  if (digest === prev) {
+    log?.('Content unchanged — skipping DB write')
+    return
+  }
+
   if (log) {
     const total = countStoreRows(data)
     const writeBar = progress(log, total, { label: 'Saving assets' })
@@ -194,4 +205,6 @@ export async function saveAssets(log?: (...args: any[]) => void) {
   else {
     writeStore(data)
   }
+
+  writeStoreDigest(digest)
 }
