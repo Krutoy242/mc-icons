@@ -102,6 +102,38 @@ export function dbNbtHash(sNbt: string): string | undefined {
 
 type StoreKey = keyof StoreData
 
+/**
+ * Total number of rows `writeStore` will insert for the tables present in
+ * `data` — the leaf count across every nested map. Used to size a progress bar
+ * before the (synchronous) write transaction starts.
+ */
+export function countStoreRows(data: Partial<StoreData>): number {
+  let n = 0
+  if (data.images)
+    n += Object.keys(data.images).length
+  if (data.nbt)
+    n += Object.keys(data.nbt).length
+  if (data.mods)
+    n += Object.keys(data.mods).length
+  if (data.modpacks) {
+    for (const sources of Object.values(data.modpacks))
+      n += sources.length
+  }
+  if (data.names) {
+    for (const ids of Object.values(data.names))
+      n += ids.length
+  }
+  if (data.items) {
+    for (const entries of Object.values(data.items)) {
+      for (const metas of Object.values(entries)) {
+        for (const nbts of Object.values(metas))
+          n += Object.keys(nbts).length
+      }
+    }
+  }
+  return n
+}
+
 /** Rebuild a single asset's in-memory object from the database. */
 export function loadFromDb<K extends StoreKey>(key: K): StoreData[K] {
   const db = getReadDb()
@@ -146,14 +178,36 @@ export function loadFromDb<K extends StoreKey>(key: K): StoreData[K] {
   }
 }
 
-/** Replace the entire database contents with the given in-memory store. */
-export function writeStore(data: Partial<StoreData>): void {
+/**
+ * Replace the entire database contents with the given in-memory store.
+ *
+ * `onProgress`, when given, is called with the running count of inserted rows
+ * roughly every {@link PROGRESS_EVERY} rows (never once per row — that would
+ * throttle the write). Callers can size a bar with {@link countStoreRows}.
+ */
+export function writeStore(
+  data: Partial<StoreData>,
+  onProgress?: (rows: number) => void,
+): void {
   const db = getWriteDb()
+
+  let rows = 0
+  const PROGRESS_EVERY = 1000
+  const bump = onProgress
+    ? () => {
+        if (++rows % PROGRESS_EVERY === 0)
+          onProgress(rows)
+      }
+    : () => {}
+
   const tx = db.transaction(() => {
     if (data.images) {
       db.exec('DELETE FROM images')
       const ins = db.prepare('INSERT INTO images (hash, path) VALUES (?, ?)')
-      for (const [hash, path] of Object.entries(data.images)) ins.run(hash, path)
+      for (const [hash, path] of Object.entries(data.images)) {
+        ins.run(hash, path)
+        bump()
+      }
     }
     if (data.items) {
       db.exec('DELETE FROM items')
@@ -161,7 +215,10 @@ export function writeStore(data: Partial<StoreData>): void {
       for (const [source, entries] of Object.entries(data.items)) {
         for (const [entry, metas] of Object.entries(entries)) {
           for (const [meta, nbts] of Object.entries(metas)) {
-            for (const [nbtkey, imghash] of Object.entries(nbts)) ins.run(source, entry, meta, nbtkey, imghash)
+            for (const [nbtkey, imghash] of Object.entries(nbts)) {
+              ins.run(source, entry, meta, nbtkey, imghash)
+              bump()
+            }
           }
         }
       }
@@ -169,27 +226,42 @@ export function writeStore(data: Partial<StoreData>): void {
     if (data.nbt) {
       db.exec('DELETE FROM nbt')
       const ins = db.prepare('INSERT INTO nbt (hash, snbt) VALUES (?, ?)')
-      for (const [hash, snbt] of Object.entries(data.nbt)) ins.run(hash, snbt)
+      for (const [hash, snbt] of Object.entries(data.nbt)) {
+        ins.run(hash, snbt)
+        bump()
+      }
     }
     if (data.mods) {
       db.exec('DELETE FROM mods')
       const ins = db.prepare('INSERT INTO mods (id, name) VALUES (?, ?)')
-      for (const [id, name] of Object.entries(data.mods)) ins.run(id, name)
+      for (const [id, name] of Object.entries(data.mods)) {
+        ins.run(id, name)
+        bump()
+      }
     }
     if (data.modpacks) {
       db.exec('DELETE FROM modpacks')
       const ins = db.prepare('INSERT INTO modpacks (shorthand, source) VALUES (?, ?)')
       for (const [shorthand, sources] of Object.entries(data.modpacks)) {
-        for (const source of sources) ins.run(shorthand, source)
+        for (const source of sources) {
+          ins.run(shorthand, source)
+          bump()
+        }
       }
     }
     if (data.names) {
       db.exec('DELETE FROM names')
       const ins = db.prepare('INSERT INTO names (name, id) VALUES (?, ?)')
       for (const [name, ids] of Object.entries(data.names)) {
-        for (const id of ids) ins.run(name, id)
+        for (const id of ids) {
+          ins.run(name, id)
+          bump()
+        }
       }
     }
   })
   tx()
+
+  // Final exact count (covers the sub-PROGRESS_EVERY remainder).
+  onProgress?.(rows)
 }

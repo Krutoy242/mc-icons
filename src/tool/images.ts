@@ -8,6 +8,7 @@ import sharp from 'sharp'
 import { chunk } from '../lib/fp.js'
 import { PROJECT_ROOT } from '../lib/projectRoot.js'
 import { asset } from './assets.js'
+import { progress } from './progress.js'
 import { tree } from './tree.js'
 
 export function getHash(filePath: string) {
@@ -122,8 +123,14 @@ export async function grabImages<T>(
   arr: T[],
   getBase: (icon: T) => ImageBase,
   onAdd: (isAdded: boolean, wholeLength: number, base: ImageBase) => void,
+  opts: { log?: (...args: any[]) => void, label?: string } = {},
 ) {
   const existedDirs = new Set(FastGlob.sync('i/*', { onlyDirectories: true, cwd: PROJECT_ROOT }))
+
+  const bar = opts.log ? progress(opts.log, arr.length, { label: opts.label ?? 'Grabbing icons' }) : undefined
+  let copied = 0
+  let skipped = 0
+
   for (const group of chunk(arr, 1000)) {
     await Promise.all(
       group.map((icon) => {
@@ -143,9 +150,16 @@ export async function grabImages<T>(
         p.then((res) => {
           tree.add({ ...base, imgHash: res.imgHash })
           onAdd(!!res.isAdded, arr.length, base)
+          if (res.isAdded)
+            copied++
+          else
+            skipped++
+          bar?.tick(1, { copied, skipped })
         })
         return p
       }),
     )
   }
+
+  bar?.done({ copied, skipped })
 }

@@ -9,6 +9,7 @@ export async function parseJEIEFiles(
   configuration: HandleParams[],
   mcPath: string,
   logFileAdd: (...args: any[]) => void,
+  log?: (...args: any[]) => void,
 ) {
   for (const params of configuration) {
     await handleJEIEFile(...params)
@@ -38,7 +39,7 @@ export async function parseJEIEFiles(
       }
     }
 
-    await grabImages(files, getBase, logFileAdd)
+    await grabImages(files, getBase, logFileAdd, { log, label: `JEIE ${subfolder}` })
   }
 }
 

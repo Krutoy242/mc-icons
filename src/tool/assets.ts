@@ -1,6 +1,9 @@
 import type { Tree } from './types.js'
 
-import { loadFromDb, writeStore } from './db.js'
+import { statSync } from 'node:fs'
+import { performance } from 'node:perf_hooks'
+import { countStoreRows, DB_PATH, loadFromDb, writeStore } from './db.js'
+import { formatBytes, progress } from './progress.js'
 import { tree } from './tree.js'
 
 const store = {
@@ -93,7 +96,7 @@ function lenNaturalSort(a: string, b: string) {
   return a.length - b.length || naturalSort(a, b)
 }
 
-export async function saveAssets() {
+export async function saveAssets(log?: (...args: any[]) => void) {
   // Sort names
   if (store.names) {
     const newNames: typeof store.names = {}
@@ -103,8 +106,18 @@ export async function saveAssets() {
     }
     store.names = newNames
 
+    const nameKeys = Object.keys(store.names)
+    const nameBar = log ? progress(log, nameKeys.length, { label: 'Filtering names' }) : undefined
+
+    // Track the surviving-name count incrementally. Recomputing
+    // `Object.keys(store.names).length` per iteration would be O(n²) (~780M ops
+    // on 28k names) and, because tick's metadata arg is evaluated eagerly at the
+    // call site, the bar's throttle would NOT save us. Must stay O(1) per tick.
+    let kept = nameKeys.length
+
     // Filter names without images and same images
-    for (const name of Object.keys(store.names)) {
+    for (const name of nameKeys) {
+      nameBar?.tick(1, { kept })
       const list = store.names[name]
       const imgPaths = list.map((id) => {
         const [source, entry, meta, ...rest] = id.split(':')
@@ -129,20 +142,56 @@ export async function saveAssets() {
 
         return imgPath === 'placeholder/null' ? undefined : imgPath
       })
+      // Keep the first occurrence of each distinct image path, dropping
+      // undefined and later duplicates. Was O(m²) (nested i<j scan) — the
+      // Set makes it O(m) and was the cause of the multi-minute "Saving
+      // assets" stall on names with large id lists.
+      const seen = new Set<string>()
       const arr = list.filter((_id, j) => {
-        if (imgPaths[j] === undefined)
+        const p = imgPaths[j]
+        if (p === undefined || seen.has(p))
           return false
-        for (let i = 0; i < j; i++) {
-          if (imgPaths[i] === imgPaths[j])
-            return false
-        }
+        seen.add(p)
         return true
       })
-      if (arr.length)
+      if (arr.length) {
         store.names[name] = arr
-      else delete store.names[name]
+      }
+      else {
+        delete store.names[name]
+        kept--
+      }
     }
+
+    nameBar?.done({ kept })
   }
 
-  writeStore(store as Parameters<typeof writeStore>[0])
+  const data = store as Parameters<typeof writeStore>[0]
+
+  if (log) {
+    const total = countStoreRows(data)
+    const writeBar = progress(log, total, { label: 'Saving assets' })
+    let lastSizeAt = 0
+    let lastSize = 0
+    writeStore(data, (rows) => {
+      const now = performance.now()
+      if (now - lastSizeAt > 400) {
+        lastSizeAt = now
+        try {
+          lastSize = statSync(DB_PATH).size
+        }
+        catch {}
+      }
+      writeBar.set(rows, { db: formatBytes(lastSize) })
+    })
+    let finalSize = lastSize
+    try {
+      finalSize = statSync(DB_PATH).size
+    }
+    catch {}
+    writeBar.done({ db: formatBytes(finalSize) })
+  }
+  else {
+    writeStore(data)
+  }
 }

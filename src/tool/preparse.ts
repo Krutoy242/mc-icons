@@ -3,6 +3,7 @@ import type { ImageBase } from './images.js'
 
 import { existsSync, readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
+import { performance } from 'node:perf_hooks'
 import chalk from 'chalk'
 import { defineCommand, runMain } from 'citty'
 import fast_glob from 'fast-glob'
@@ -17,6 +18,7 @@ import { category } from './log.js'
 import { appendNames } from './names.js'
 import { addNbt } from './nbt.js'
 import { generatePlaceholders, registerPlaceholders } from './placeholder.js'
+import { reportStage } from './progress.js'
 
 export interface PreparseArgs {
   mc: string
@@ -90,10 +92,12 @@ function sanitizeNameMap(jsonTxt: string, log: (msg: string) => void): string {
 
 export async function init(argv: PreparseArgs) {
   let log = category('Preparation')
+  let stageStart = performance.now()
 
   if (argv.overwrite) {
     log('Generating placeholders...')
     await generatePlaceholders()
+    reportStage(log, 'Preparation', stageStart, { placeholders: 16 * 6 })
   }
   else {
     const label = 'Skipping overwriting, init present icons...'
@@ -102,9 +106,11 @@ export async function init(argv: PreparseArgs) {
     await initOld((current, total, skipped) => log(
       `${label}\n${chalk.green(current)} / ${chalk.hex('#007700')(total)} ${chalk.gray('skipped:')} ${chalk.hex('#888888')(skipped)}`,
     ))
+    reportStage(log, 'Preparation', stageStart, { images: Object.keys(asset.images).length })
   }
 
   log = category('JEIExporter')
+  stageStart = performance.now()
   log('Open JEIExporter nameMap.json...')
   const nameMap = getNameMap(
     sanitizeNameMap(readFileSync(join(argv.mc, '/exports/nameMap.json'), 'utf8'), log),
@@ -130,17 +136,13 @@ export async function init(argv: PreparseArgs) {
   let copied = 0
   let processed = 0
 
-  function logFileAdd(isAdded: boolean, wholeLength: number, base: ImageBase) {
+  // Pure counter: the live per-file rendering is now owned by the progress bar
+  // inside `grabImages` (they'd otherwise fight over the same log region).
+  // These running totals feed the per-stage timing reports.
+  function logFileAdd(isAdded: boolean, _wholeLength: number, _base: ImageBase) {
     processed++
     copied += Number(isAdded)
     skipped += Number(!isAdded)
-    if (processed % 100 !== 0)
-      return
-    const files = chalk.hex('#0e7182')(`${processed} / ${wholeLength}`)
-    const s_copied = `copied: ${copied}`
-    const s_skipped = `skipped: ${skipped}`
-    const current = `current: ${chalk.hex('#0e8257')(base.source)}`
-    log(`Files: ${files}, ${s_copied}, ${s_skipped}, ${current}`)
   }
 
   await parseJEIEFiles([
@@ -149,10 +151,12 @@ export async function init(argv: PreparseArgs) {
     ['mekanism.api.gas.GasStack', 'gas', /^gas__/],
     ['fluid', 'fluid'],
     ['item'],
-  ], argv.mc, logFileAdd)
+  ], argv.mc, logFileAdd, log)
+  reportStage(log, 'JEIExporter', stageStart, { processed, copied, skipped })
 
   if (argv.icons) {
     log = category('Icon Exporter')
+    stageStart = performance.now()
     log('Getting array...')
     processed = 0
     const iconExporter: ItemIcon[] = []
@@ -175,10 +179,13 @@ export async function init(argv: PreparseArgs) {
         fileName: `${icon.fileName}.png`,
       }),
       logFileAdd,
+      { log, label: 'Icon Exporter' },
     )
+    reportStage(log, 'Icon Exporter', stageStart, { icons: iconExporter.length, processed })
   }
 
   log = category('Export')
+  stageStart = performance.now()
   log('Generating item names ...')
   appendNames(nameMap)
 
@@ -207,6 +214,10 @@ export async function init(argv: PreparseArgs) {
     log(`Skipping mod names & modpacks: ${modlist} not found`)
   }
 
-  log('Saving assets ...')
-  await saveAssets()
+  await saveAssets(log)
+
+  reportStage(log, 'Export', stageStart, {
+    names: Object.keys(asset.names).length,
+    mods: Object.keys(asset.mods).length,
+  })
 }
