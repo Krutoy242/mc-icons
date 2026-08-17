@@ -1,8 +1,8 @@
-import type { DictEntry } from './searcher.js'
-import type { Unclear } from './unclear.js'
-import { getIcon } from './getIcon.js'
+import type { AmbiguityResolver, MatchStage } from './ambiguity.js'
+import type { DictEntry } from './dict.js'
+import { iconOf } from './dict.js'
 import { refine } from './modifiers.js'
-import { asset } from './tool/assets.js'
+import { rankCandidates } from './suggest.js'
 
 type Promisable<T> = T | Promise<T>
 
@@ -14,6 +14,20 @@ export interface RgxExecIconMatch extends RegExpMatchArray {
     tail?: string
     option?: string
   }
+}
+
+/** Everything matching needs from the outside world. See `src/engine.ts`. */
+export interface MatchDeps {
+  /** Items whose display name equals the capture, case-insensitively. */
+  byName: (name: string) => DictEntry[]
+  /** Item behind a `<mod:entry:meta>` capture. */
+  byCommandString: (capture: string) => DictEntry[] | undefined
+  /** Prefix/word search over every item name. */
+  trieSearch: (capture: string) => DictEntry[]
+  /** Nearest names by edit distance, for typos. */
+  fuzzy: (capture: string) => DictEntry[]
+  /** Who decides when several items remain. */
+  ambiguity: AmbiguityResolver
 }
 
 /**
@@ -30,7 +44,7 @@ export const capture_rgx
  * @example Use numbers as metadata | [Flag] (1) => openblocks/flag__1 ; [Flag] (0) => openblocks/flag__0
  * @example Specify mod by name, shorthand or abbreviation | [Ash] (forestry) => forestry/ash__0 ; [Green wall] (Actually Additions) => actuallyadditions/block_testifi_bucks_green_fence__0 ; [Fan] (cyclicmagic) => cyclicmagic/fan__0
  */
-function filterByOption(result: DictEntry[], option?: string): DictEntry[] {
+export function filterByOption(result: DictEntry[], option?: string): DictEntry[] {
   if (!option)
     return result
 
@@ -49,6 +63,20 @@ function filterByOption(result: DictEntry[], option?: string): DictEntry[] {
   )
 }
 
+/** Brackets markdown itself owns: a task-list checkbox and GitHub's alert markers. */
+const NOT_AN_ITEM = /^(?:x|!(?:note|tip|important|warning|caution))$/i
+
+/**
+ * Whether a capture is worth looking up at all. Task lists and alert markers
+ * sit in documents by the thousand and none of them is ever an item, so they
+ * are dropped before matching rather than reported as not found.
+ * @param capture Text inside the brackets.
+ */
+export function isItemCapture(capture: string): boolean {
+  const trimmed = capture.trim()
+  return !!trimmed && !NOT_AN_ITEM.test(trimmed)
+}
+
 /**
  * Resolve one `[capture]` match to its dictionary entries, walking the matching
  * strategies in {@link attempts} order (exact name, Minecraft-preferred, trie,
@@ -58,15 +86,12 @@ function filterByOption(result: DictEntry[], option?: string): DictEntry[] {
  * @example Item from Minecraft picked first | [Glass] => minecraft/glass__0
  * @example Output first items when all share one icon | [Advanced Pocket] (CC) => computercraft/pocket_computer__1
  * @example Ignore checkbox `[x]` and empty captures | [x] => (none)
+ * @example Ignore GitHub alert markers | [!WARNING] => (none)
  * @example Unknown names are left untouched | [ZZZNonExistentItemZZZ] => (none)
  */
 export async function iconizeMatch(
   match: RgxExecIconMatch,
-  trieSearch: (s: string) => DictEntry[],
-  unclear: Unclear,
-  levinshteinResolver: (capture: string) => DictEntry[],
-  getByCommandString: (capture: string) => DictEntry[] | undefined,
-  getByID: (id: string) => DictEntry[] | undefined,
+  deps: MatchDeps,
 ): Promise<DictEntry[] | undefined> {
   /**
    * Full capture inside [] and without changes, like (Every)
@@ -79,8 +104,7 @@ export async function iconizeMatch(
    */
   const { option } = match.groups
 
-  // Skip if empty (or Markdown list)
-  if (!rawCapture.trim() || /^x$/i.test(rawCapture))
+  if (!isItemCapture(rawCapture))
     return
 
   /**
@@ -95,12 +119,12 @@ export async function iconizeMatch(
   ) => Promisable<[DictEntry[], boolean | undefined]>)[] = [
     d => [d, false],
     d => [filterByOption(d, option), false],
-    d => [[...new Map(d.map(e => [getIcon(e), e])).values()], false], // Same image filter
+    d => [[...new Map(d.map(e => [iconOf(e), e])).values()], false], // Same image filter
     d => modifierFilter(d),
   ]
 
   let result: DictEntry[] = []
-  for await (const list of attempts()) {
+  for await (const [stage, list] of attempts()) {
     if (!list?.length)
       continue
 
@@ -114,7 +138,12 @@ export async function iconizeMatch(
 
     // Attempts found items, but we still have too many
     if (result.length > 1) {
-      const resolved = await unclear.resolve(rawCapture, result, match)
+      const resolved = await deps.ambiguity.pick(
+        rawCapture,
+        rankCandidates(rawCapture, result),
+        match,
+        stage,
+      )
       return resolved ? [resolved] : undefined
     }
   }
@@ -122,30 +151,24 @@ export async function iconizeMatch(
   // result.length === 0
   return undefined
 
-  async function* attempts() {
+  async function* attempts(): AsyncGenerator<[MatchStage, DictEntry[] | undefined]> {
     // Command string [<minecraft:coal>]
-    yield getByCommandString(capture)
+    yield ['id', deps.byCommandString(capture)]
 
     // Exact lowercase name [Coal]
-    const capture_low = capture.toLowerCase()
-    const exactName = asset.names_low[capture_low]
-    if (exactName) {
-      const exacts = asset.names[exactName]
-        .map(getByID)
-        .filter((d): d is DictEntry[] => !!d)
-        .flat()
-
+    const exacts = deps.byName(capture)
+    if (exacts.length) {
       // Exact one item from Minecraft - this probably what user want
       const fromMC = exacts.filter(r => r.source === 'minecraft')
       if (fromMC.length === 1)
-        yield fromMC
-      yield exacts
+        yield ['name', fromMC]
+      yield ['name', exacts]
     }
 
     // Trie search [NanoSuit]
     // Ends here if result have members
-    yield trieSearch(capture)
+    yield ['trie', deps.trieSearch(capture)]
 
-    yield levinshteinResolver(capture)
+    yield ['fuzzy', deps.fuzzy(capture)]
   }
 }

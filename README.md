@@ -22,6 +22,7 @@ Modpack [Enigmatica 2: Expert - Extended](https://www.curseforge.com/minecraft/m
 | Item from Minecraft picked first | `[Glass]` | ![Glass](https://cdn.jsdelivr.net/gh/Krutoy242/mc-icons@master/i/minecraft/glass__0.png "Glass") |
 | Output first items when all share one icon | `[Advanced Pocket] (CC)` | ![Advanced Pocket Computer](https://cdn.jsdelivr.net/gh/Krutoy242/mc-icons@master/i/computercraft/pocket_computer__1.png "Advanced Pocket Computer") |
 | Ignore checkbox `[x]` and empty captures | `[x]` | — |
+| Ignore GitHub alert markers | `[!WARNING]` | — |
 | Unknown names are left untouched | `[ZZZNonExistentItemZZZ]` | — |
 | Add (every) to get all matching items | `[Mossy Wall (every)]` | ![Mossy Cobblestone Wall](https://cdn.jsdelivr.net/gh/Krutoy242/mc-icons@master/i/minecraft/cobblestone_wall__1.png "Mossy Cobblestone Wall")![Mossy Stone Brick Wall](https://cdn.jsdelivr.net/gh/Krutoy242/mc-icons@master/i/quark/stonebrick_mossy_wall__0.png "Mossy Stone Brick Wall") |
 | Add (any) to pick only the first match | `[Mossy Wall (any)]` | ![Mossy Cobblestone Wall](https://cdn.jsdelivr.net/gh/Krutoy242/mc-icons@master/i/minecraft/cobblestone_wall__1.png "Mossy Cobblestone Wall") |
@@ -74,6 +75,50 @@ OPTIONS
 ```
 
 <!-- /AUTOGEN:cli -->
+
+## As a library
+
+The matcher is importable too — that is how a git hook can check the item names
+in a commit message without paying for a process spawn:
+
+```ts
+import { McIcons } from 'mc-icons'
+
+const icons = new McIcons({ modpack: 'e2ee', treshold: 2 })
+const res = await icons.resolve('Scanner')
+
+if (res.status === 'ambiguous') {
+  for (const c of res.candidates) console.log(`${c.snippet}  ${c.modname}`)
+  // [Scanner] (EU2)        Extra Utilities 2
+  // [Scanner] (IC2)        IndustrialCraft 2
+  // [Scanner] (RFT)        RFTools
+  // [Scanner] (Scannable)  Scannable
+}
+```
+
+- `resolve(query)` — one reference: a bare name, `[Name] (option)` or `[<mod:entry:meta>]`.
+- `resolveAll(queries)`, `scan(markdown)` — many of them, sharing the indexes.
+- `iconify(markdown)` — the whole document at once, the way the CLI does it:
+
+  ```ts
+  const { text, replaced, problems } = await icons.iconify(readFileSync(file, 'utf8'))
+  ```
+
+  It touches no files and prompts for nothing: `text` is the rewritten markdown,
+  and whatever could not be resolved stays as it was and comes back in `problems`
+  with the same suggestions. Pass `ambiguity` to have something decide instead —
+  the CLI passes its interactive picker.
+- Every answer is `resolved` (with `items`), `ambiguous` (with `candidates`) or `unknown`.
+  An ambiguous answer also says how it got there: `via: 'fuzzy'` means the text matched
+  nothing and the candidates are merely the nearest names — a "did you mean".
+- A candidate's `snippet` is markdown that resolves to exactly that item. Each one is
+  resolved back through the same pipeline before being handed out, so a printed
+  suggestion is never a guess.
+
+A known name is answered by two indexed queries — single-digit milliseconds. The
+30k-entry dictionary, the trie and the BK-tree are built only when a capture
+actually needs prefix or typo matching, and the interactive picker (ink + react,
+~700ms just to import) is never loaded at all.
 
 ## Developing
 

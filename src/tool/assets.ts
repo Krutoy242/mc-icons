@@ -77,13 +77,6 @@ class Asset implements AssetStorage {
   public get nbtHash() {
     return this._nbtHash ??= Object.fromEntries(Object.entries(this.nbt).map(([k, v]) => [v, k]))
   }
-
-  private _names_low?: { [k: string]: string }
-  public get names_low() {
-    return this._names_low ??= Object.fromEntries(
-      Object.entries(this.names).map(([k]) => [k.toLowerCase(), k]),
-    )
-  }
 }
 
 export const asset = new Asset()

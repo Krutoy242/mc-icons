@@ -3,6 +3,7 @@
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import process from 'node:process'
 import { defineCommand, runMain } from 'citty'
+import { DEFAULT_REPO } from './api.js'
 import { discordMode } from './discord.js'
 import { bracketsSearch } from './searcher.js'
 
@@ -43,8 +44,7 @@ export const main = defineCommand({
       type: 'string',
       alias: 'r',
       description: 'Repository to make short links to',
-      // jsDelivr CDN is globally cached; raw.githubusercontent.com is rate-limited and uncached
-      default: 'https://cdn.jsdelivr.net/gh/Krutoy242/mc-icons@master/i/',
+      default: DEFAULT_REPO,
     },
     modpack: {
       type: 'string',
@@ -96,11 +96,15 @@ export const main = defineCommand({
       process.exit(1)
     }
 
-    bracketsSearch(
+    await bracketsSearch(
       opts,
       readFileSync(filePath, 'utf8'),
       replaced => writeFileSync(filePath, replaced),
     )
+
+    // The picker leaves ink's stdin listener behind, which would keep the
+    // process alive after the work is done.
+    process.exit(0)
   },
 })
 

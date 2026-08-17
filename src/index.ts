@@ -1,1 +1,6 @@
+export type { AmbiguityResolver, MatchStage } from './ambiguity.js'
+export * from './api.js'
+export type { DictEntry } from './dict.js'
+export { abbr, iconOf } from './dict.js'
+export { Engine, type EngineOptions } from './engine.js'
 export * from './getIcon.js'

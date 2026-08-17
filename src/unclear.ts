@@ -1,17 +1,15 @@
+import type { AmbiguityResolver } from './ambiguity.js'
 import type { CliOpts } from './cli.js'
+import type { DictEntry } from './dict.js'
 import type { RgxExecIconMatch } from './iconizeMatch.js'
 import type { PickerOption } from './picker/index.js'
-import type { DictEntry } from './searcher.js'
 
 import { resolve } from 'node:path'
-import process from 'node:process'
 import chalk from 'chalk'
-import { getIcon } from './getIcon.js'
-import { chunk, countBy, escapeRegExp, uniqBy } from './lib/fp.js'
+import { iconOf } from './dict.js'
+import { countBy, uniqBy } from './lib/fp.js'
 import { PROJECT_ROOT } from './lib/projectRoot.js'
 import { pick } from './picker/index.js'
-
-type NonEmptyArray<T> = [T, ...T[]]
 
 function linesOfMatch(match: RgxExecIconMatch, lines = 0): string {
   let k = lines
@@ -30,7 +28,7 @@ function isRemote(repo: string): boolean {
 }
 
 function imagePathFor(argv: CliOpts, d: DictEntry): string | undefined {
-  const rel = getIcon([d.source, d.entry, d.meta, d.sNbt])
+  const rel = iconOf(d)
   if (!rel)
     return undefined
   // The picker shows a local PNG preview. `repo` is the link prefix written
@@ -54,71 +52,32 @@ function buildOption(argv: CliOpts, d: DictEntry): PickerOption {
   }
 }
 
-export class Unclear {
-  private unfounds: string[] = []
-
+/**
+ * Asks the human, with pictures. The CLI's {@link AmbiguityResolver} — saying
+ * nothing is a valid answer, and `src/searcher.ts` reports whatever was left.
+ */
+export class Unclear implements AmbiguityResolver {
   constructor(private argv: CliOpts) {}
 
-  print(): void {
+  async pick(
+    capture: string,
+    candidates: DictEntry[],
+    match: RgxExecIconMatch,
+  ): Promise<DictEntry | undefined> {
     if (this.argv.silent)
       return
 
-    if (this.unfounds.length) {
-      const unfounds = this.unfounds as NonEmptyArray<string>
-      console.log(chalk.bgGrey.black('❌ can\'t be found:'))
-
-      const maxLen = unfounds
-        .map(s => s.length)
-        .sort()
-        .pop() as number
-      const width = process.stdout.columns
-      const columns = (width / (maxLen + 4)) | 0 || 1
-      console.log(
-        `${chunk(
-          unfounds.map(
-            s => `[${(`${chalk.bgGreen.black(s)}]`).padEnd(maxLen)}`,
-          ),
-          columns,
-        )
-          .map(r => r.join('  '))
-          .join('\n')}\n`,
-      )
-    }
-  }
-
-  cantBeFound(capture: string): void {
-    this.unfounds.push(capture)
-  }
-
-  async resolve(
-    capture: string,
-    full_itemArr: DictEntry[],
-    match: RgxExecIconMatch,
-  ): Promise<DictEntry | undefined> {
-    const exactArr = full_itemArr.filter(
-      r => r.name.toLowerCase() === capture.toLowerCase(),
-    )
-    const itemArr = exactArr.length > 1 ? exactArr : full_itemArr
-
-    const rgx = new RegExp(escapeRegExp(capture), 'i')
-    itemArr.sort((a, b) => Number(rgx.test(b.name)) - Number(rgx.test(a.name)))
-
-    if (!itemArr.length || this.argv.silent) {
-      this.cantBeFound(capture)
-      return
-    }
-
     const is_allItemsHasUniqNames
-      = itemArr.length === uniqBy(itemArr, o => o.name).length
+      = candidates.length === uniqBy(candidates, o => o.name).length
 
     const is_allModsAreDifferent = Object.values(
-      countBy(itemArr, o => (o as { modid?: unknown }).modid),
+      countBy(candidates, o => o.source),
     ).every(v => v === 1)
 
     const is_sameMod_metasDifferent
-      = uniqBy(itemArr, o => (o as { modid?: unknown }).modid).length === 1
+      = uniqBy(candidates, o => o.source).length === 1
         && Object.values(
-          countBy(itemArr, o => o.meta),
+          countBy(candidates, o => o.meta),
         ).every(v => v === 1)
 
     const inLine = linesOfMatch(match)
@@ -134,10 +93,10 @@ export class Unclear {
     else
       prompt = `Have no clue what you looking for [${captureTag}]${inLine}\nSelect Any variant:`
 
-    const options = itemArr.map(d => buildOption(this.argv, d))
+    const options = candidates.map(d => buildOption(this.argv, d))
     const idx = await pick({ prompt, options })
     if (idx === undefined)
       return undefined
-    return itemArr[idx]
+    return candidates[idx]
   }
 }

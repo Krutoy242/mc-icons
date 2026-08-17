@@ -1,5 +1,5 @@
 import type { CliOpts } from './cli.js'
-import type { DictEntry } from './searcher.js'
+import type { DictEntry } from './dict.js'
 import { resolve } from 'node:path'
 import process from 'node:process'
 import chalk from 'chalk'
@@ -34,7 +34,7 @@ export async function discordMode(argv: CliOpts): Promise<void> {
     process.exit(1)
   }
 
-  const assetEx = new AssetEx(argv)
+  const assetEx = new AssetEx({ modpack: argv.modpack })
   const options = assetEx.nameDictionary
     .map(buildOption)
     .filter((o): o is NonNullable<ReturnType<typeof buildOption>> => o !== undefined)

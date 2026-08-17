@@ -1,4 +1,4 @@
-import type { DictEntry } from '../searcher.js'
+import type { DictEntry } from '../dict.js'
 import { TrieSearch } from '@committed/trie-search'
 import levenshtein from 'fast-levenshtein'
 import { describe, expect, it } from 'vitest'
@@ -12,19 +12,8 @@ import { getTrieSearch } from '../trie.js'
 // generate the README. This file keeps the lower-level unit tests that are not
 // about text mutation: regex capture, trie/fuzzy internals, getIcon, AssetEx.
 
-// Setup shared across tests
-const defaultArgv = {
-  treshold: 0,
-  max: 64,
-  repo: 'https://github.com/Krutoy242/mc-icons/raw/master/i/',
-  modpack: '',
-  short: false,
-  silent: true,
-  discord: false,
-}
-
-function createTestDeps(argv = defaultArgv) {
-  const assetEx = new AssetEx(argv)
+function createTestDeps() {
+  const assetEx = new AssetEx()
   const trieSearch = new TrieSearch<DictEntry>(
     ['name'],
     { idFieldOrFunction: 'id' },
@@ -90,7 +79,7 @@ describe('trie search', () => {
 })
 
 describe('fuzzy resolver (BK-tree vs linear parity)', () => {
-  const assetEx = new AssetEx(defaultArgv)
+  const assetEx = new AssetEx()
   const dict = assetEx.nameDictionary
   const resolver = new FuzzyResolver(dict)
   const queries = ['Beacom', 'Daimond', 'Cobblstone', 'Redstoen', 'Iron Igot']
@@ -138,21 +127,51 @@ describe('getIcon', () => {
 
 describe('assetEx', () => {
   it('initializes name dictionary', () => {
-    const assetEx = new AssetEx(defaultArgv)
-    expect(assetEx.nameDictionary.length).toBeGreaterThan(0)
+    expect(new AssetEx().nameDictionary.length).toBeGreaterThan(0)
   })
 
   it('looks up items by ID', () => {
-    const assetEx = new AssetEx(defaultArgv)
-    const result = assetEx.getById('minecraft:stone:0')
+    const result = new AssetEx().getById('minecraft:stone:0')
     expect(result).toBeDefined()
     expect(result!.source).toBe('minecraft')
     expect(result!.entry).toBe('stone')
   })
 
   it('returns undefined for unknown ID', () => {
-    const assetEx = new AssetEx(defaultArgv)
-    const result = assetEx.getById('nonexistent:item:0')
-    expect(result).toBeUndefined()
+    expect(new AssetEx().getById('nonexistent:item:0')).toBeUndefined()
+  })
+
+  // The lookup-first read path must agree with the full dictionary it replaces
+  it('byName agrees before and after the dictionary is built', () => {
+    const lazy = new AssetEx()
+    const fast = lazy.byName('beacon').map(e => e.id)
+
+    const eager = new AssetEx()
+    void eager.nameDictionary
+    expect(eager.byName('beacon').map(e => e.id)).toEqual(fast)
+    expect(fast).toContain('minecraft:beacon:0')
+  })
+
+  it('byName returns nothing for an unknown name', () => {
+    expect(new AssetEx().byName('ZZZNonExistentItemZZZ')).toEqual([])
+  })
+
+  it('getById agrees before and after the dictionary is built', () => {
+    const eager = new AssetEx()
+    void eager.nameDictionary
+    expect(new AssetEx().getById('minecraft:coal:1')?.name)
+      .toBe(eager.getById('minecraft:coal:1')?.name)
+  })
+
+  it('modpack filter keeps only sources of that pack', async () => {
+    const { asset } = await import('../tool/assets.js')
+    const sources = new Set(asset.modpacks.e2ee)
+    const filtered = new AssetEx({ modpack: 'e2ee' })
+
+    const scanners = filtered.byName('scanner')
+    expect(scanners.length).toBeGreaterThan(0)
+    expect(scanners.every(e => sources.has(e.source))).toBe(true)
+    expect(new AssetEx().byName('scanner').length)
+      .toBeGreaterThanOrEqual(scanners.length)
   })
 })

@@ -43,6 +43,8 @@ export const SCHEMA = `
   CREATE TABLE IF NOT EXISTS names    (name TEXT, id TEXT);
   CREATE INDEX IF NOT EXISTS idx_items_se ON items (source, entry);
   CREATE INDEX IF NOT EXISTS idx_nbt_snbt ON nbt (snbt);
+  CREATE INDEX IF NOT EXISTS idx_names_name ON names (name COLLATE NOCASE);
+  CREATE INDEX IF NOT EXISTS idx_names_id ON names (id);
   CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 `
 
@@ -99,6 +101,8 @@ function buildStmts(db: Db) {
     itemsByEntry: db.prepare<[string, string]>('SELECT meta, nbtkey, imghash FROM items WHERE source = ? AND entry = ? ORDER BY rowid'),
     imagePath: db.prepare<[string]>('SELECT path FROM images WHERE hash = ?'),
     nbtHash: db.prepare<[string]>('SELECT hash FROM nbt WHERE snbt = ?'),
+    namesByName: db.prepare<[string]>('SELECT name, id FROM names WHERE name = ? COLLATE NOCASE ORDER BY rowid'),
+    nameById: db.prepare<[string]>('SELECT name FROM names WHERE id = ? ORDER BY rowid'),
   }
 }
 let stmts: ReturnType<typeof buildStmts> | undefined
@@ -127,6 +131,22 @@ export function dbImagePath(hash: string): string | undefined {
 
 export function dbNbtHash(sNbt: string): string | undefined {
   return (getStmts().nbtHash.get(sNbt) as { hash: string } | undefined)?.hash
+}
+
+/**
+ * Every `names` row whose name matches case-insensitively, in insertion order.
+ *
+ * This is the whole point of the lookup-first read path: answering "what could
+ * `[Scanner]` mean" costs one indexed query instead of materializing all 30k
+ * dictionary entries (~650ms).
+ */
+export function dbNamesByName(name: string): { name: string, id: string }[] {
+  return getStmts().namesByName.all(name) as { name: string, id: string }[]
+}
+
+/** Display name of an exact id, or `undefined` when the id is not stored verbatim. */
+export function dbNameById(id: string): string | undefined {
+  return (getStmts().nameById.get(id) as { name: string } | undefined)?.name
 }
 
 // ──────────────────────────────────────────────────────────────────────────

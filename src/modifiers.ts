@@ -1,4 +1,4 @@
-import type { DictEntry } from './searcher.js'
+import type { DictEntry } from './dict.js'
 
 type DictTuple = [d: DictEntry[], isFinal: boolean | undefined]
 type DictEntriesFilter = (dictEntries: DictEntry[]) => DictTuple

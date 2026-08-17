@@ -1,5 +1,5 @@
 /* eslint-disable test/prefer-lowercase-title */
-import type { DictEntry } from '../searcher.js'
+import type { DictEntry } from '../dict.js'
 import { bench, describe } from 'vitest'
 import { AssetEx } from '../assetEx.js'
 import { FuzzyResolver, linearResolve } from '../lib/fuzzy.js'
@@ -8,15 +8,7 @@ import { FuzzyResolver, linearResolve } from '../lib/fuzzy.js'
 // Setup — load the real name dictionary once (from assets.db via AssetEx)
 // ──────────────────────────────────────────────────────────────────────────
 
-const dictionary: DictEntry[] = new AssetEx({
-  treshold: 0,
-  max: 64,
-  repo: '',
-  modpack: '',
-  short: false,
-  silent: true,
-  discord: false,
-} as any).nameDictionary
+const dictionary: DictEntry[] = new AssetEx().nameDictionary
 
 const fuzzyResolver = new FuzzyResolver(dictionary)
 
