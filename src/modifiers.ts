@@ -21,7 +21,7 @@ function createModifier(replaceRegex: RegExp, filter: DictEntriesFilter) {
 
 const modifiersList = [
   createModifier(/\s*\(Every\)\s*/gi, d => [d, !!d.length]),
-  createModifier(/\s*\(Any\)\s*/gi, d => [[d[0]], !!d.length]),
+  createModifier(/\s*\(Any\)\s*/gi, d => [d.length ? [d[0]] : [], !!d.length]),
 ]
 
 /**

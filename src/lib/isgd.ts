@@ -5,12 +5,19 @@ export default function getIsgd(url: string, text?: string): Promise<string> {
     = `https://is.gd/create.php?format=simple&url=${encodeURIComponent(url)}${
       text ? `&shorturl=${encodeURIComponent(text)}` : ''}`
   return new Promise((resolve, reject) => {
-    https.get(getStr, (res) => {
+    const req = https.get(getStr, (res) => {
       let body = ''
       res.on('data', chunk => (body += chunk))
-      res.on('end', () => resolve(body))
+      res.on('end', () => {
+        const status = res.statusCode ?? 0
+        if (status < 200 || status >= 300)
+          reject(new Error(`is.gd HTTP ${status}: ${body}`))
+        else
+          resolve(body)
+      })
       res.on('error', reject)
     })
+    req.on('error', reject)
   })
 }
 

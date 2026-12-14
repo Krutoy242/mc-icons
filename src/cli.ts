@@ -17,6 +17,28 @@ export interface CliOpts {
   discord: boolean
 }
 
+export function parseCliArgs(args: {
+  treshold?: string
+  max?: string
+  repo: string
+  modpack?: string
+  silent?: boolean
+  short: boolean
+  discord: boolean
+}): CliOpts {
+  const parsedThreshold = args.treshold !== undefined && args.treshold !== '' ? Number(args.treshold) : 0
+  const parsedMax = args.max !== undefined && args.max !== '' ? Number(args.max) : 64
+  return {
+    treshold: Number.isFinite(parsedThreshold) ? Math.max(0, parsedThreshold) : 0,
+    max: Number.isFinite(parsedMax) ? Math.max(0, parsedMax) : 64,
+    repo: args.repo,
+    modpack: args.modpack ?? '',
+    silent: !!args.silent,
+    short: args.short,
+    discord: args.discord,
+  }
+}
+
 export const main = defineCommand({
   meta: {
     name: 'mc-icons',
@@ -70,15 +92,7 @@ export const main = defineCommand({
     },
   },
   async run({ args }) {
-    const opts: CliOpts = {
-      treshold: Number(args.treshold) || 0,
-      max: Number(args.max) || 64,
-      repo: args.repo,
-      modpack: args.modpack ?? '',
-      silent: !!args.silent,
-      short: args.short,
-      discord: args.discord,
-    }
+    const opts = parseCliArgs(args)
 
     if (opts.discord) {
       await discordMode(opts)

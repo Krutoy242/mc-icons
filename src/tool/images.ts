@@ -88,12 +88,38 @@ export async function getHash(filePath: string): Promise<string> {
 }
 
 let oldPathHash: { [newImgPath: string]: string } | undefined
+let runItems: Set<string> | undefined
 
-export async function initOld(log: (current: number, total: number, skipped: number) => void) {
+export function resetOldPathHash(): void {
+  oldPathHash = undefined
+}
+
+export function beginRun(): void {
+  runItems = new Set()
+}
+
+export function endRun(): void {
+  runItems = undefined
+  oldPathHash = undefined
+}
+
+function itemKey(base: Base): string {
+  return `${base.source}:${base.entry}:${base.meta ?? 0}:${base.nbtHash ?? ''}`
+}
+
+function pathPriority(imgPath: string): number {
+  if (imgPath.startsWith('placeholder/'))
+    return 2
+  if (imgPath.startsWith('minecraft/'))
+    return 1
+  return 0
+}
+
+export async function initOld(log: (current: number, total: number, skipped: number) => void, rootDir = PROJECT_ROOT) {
   oldPathHash = {}
 
   const allEntries = Object.entries(asset.images)
-  const allImages = new Set(FastGlob.sync('i/*/*.png', { cwd: PROJECT_ROOT }))
+  const allImages = new Set(FastGlob.sync('i/*/*.png', { cwd: rootDir }))
   let skipped = 0
   let i = 0
 
@@ -117,9 +143,12 @@ export async function initOld(log: (current: number, total: number, skipped: num
  * @param imgPath path in format `i\minecraft\dirt.png`
  * @returns `minecraft/dirt`
  */
-function trimImgPath(imgPath: string) {
-  return imgPath
-    .replace(/\\/g, '/') // replace path slash
+function trimImgPath(imgPath: string, rootDir = PROJECT_ROOT) {
+  const rootPrefix = `${rootDir.replace(/\\/g, '/').replace(/\/$/, '')}/`
+  let normalized = imgPath.replace(/\\/g, '/')
+  if (normalized.toLowerCase().startsWith(rootPrefix.toLowerCase()))
+    normalized = normalized.slice(rootPrefix.length)
+  return normalized
     .replace(/^i\//, '') // remove folder
     .replace(/\.png$/, '') // remove ext
 }
@@ -132,39 +161,70 @@ export async function appendImage(
   imgPath: string,
   newImgPath?: string,
   base?: Base,
+  rootDir = PROJECT_ROOT,
+  precomputedHash?: string,
 ): Promise<{ isAdded?: true, imgHash: string }> {
-  // Use already stored hash if item persists
+  const nextPath = trimImgPath(newImgPath ?? imgPath, rootDir)
+
+  // Use already stored hash if item persists and does not need a priority upgrade
   if (oldPathHash && newImgPath) {
     const oldHash = base
       ? tree.get(base.source, base.entry, base.meta, base.nbtHash)
-      : oldPathHash[trimImgPath(newImgPath)]
-    if (oldHash)
+      : oldPathHash[nextPath]
+    const existing = oldHash ? asset.images[oldHash] : undefined
+    if (oldHash && existing && pathPriority(nextPath) <= pathPriority(existing))
       return { imgHash: oldHash }
   }
 
-  const imgHash = await getHash(imgPath)
+  const imgHash = precomputedHash ?? await getHash(imgPath)
+  const prevPath = asset.images[imgHash]
 
-  if (asset.images[imgHash])
-    return { imgHash } // Already have this image
+  if (prevPath && pathPriority(nextPath) <= pathPriority(prevPath))
+    return { imgHash } // Already have this image at equal or higher priority
 
   // Write new hash into map
-  asset.images[imgHash] = trimImgPath(newImgPath ?? imgPath)
+  asset.images[imgHash] = nextPath
 
   // Nothing to copy
-  if (newImgPath === undefined)
+  if (newImgPath === undefined) {
+    if (oldPathHash) {
+      if (prevPath && oldPathHash[prevPath] === imgHash)
+        delete oldPathHash[prevPath]
+      oldPathHash[nextPath] = imgHash
+    }
     return { imgHash }
+  }
 
+  const destPath = pathResolve(rootDir, newImgPath)
   try {
     await copyFile(
       imgPath,
-      pathResolve(PROJECT_ROOT, newImgPath),
+      destPath,
       oldPathHash ? constants.COPYFILE_EXCL : undefined,
     )
   }
-  catch {
-    // Copy failed (e.g. destination already exists with COPYFILE_EXCL) —
-    // the hash is recorded but the file was not newly added
+  catch (err: any) {
+    if (err?.code === 'EEXIST' && await getHash(destPath) === imgHash) {
+      if (oldPathHash) {
+        if (prevPath && oldPathHash[prevPath] === imgHash)
+          delete oldPathHash[prevPath]
+        oldPathHash[nextPath] = imgHash
+      }
+      return { imgHash }
+    }
+    if (asset.images[imgHash] === nextPath) {
+      if (prevPath === undefined)
+        delete asset.images[imgHash]
+      else
+        asset.images[imgHash] = prevPath
+    }
     return { imgHash }
+  }
+
+  if (oldPathHash) {
+    if (prevPath && oldPathHash[prevPath] === imgHash)
+      delete oldPathHash[prevPath]
+    oldPathHash[nextPath] = imgHash
   }
 
   return { imgHash, isAdded: true }
@@ -187,42 +247,92 @@ export async function grabImages<T>(
   arr: T[],
   getBase: (icon: T) => ImageBase,
   onAdd: (isAdded: boolean, wholeLength: number, base: ImageBase) => void,
-  opts: { log?: (...args: any[]) => void, label?: string } = {},
+  opts: { log?: (...args: any[]) => void, label?: string, rootDir?: string } = {},
 ) {
-  const existedDirs = new Set(FastGlob.sync('i/*', { onlyDirectories: true, cwd: PROJECT_ROOT }))
+  const rootDir = opts.rootDir ?? PROJECT_ROOT
+  const existedDirs = new Set(FastGlob.sync('i/*', { onlyDirectories: true, cwd: rootDir }))
 
   const bar = opts.log ? progress(opts.log, arr.length, { label: opts.label ?? 'Grabbing icons' }) : undefined
   let copied = 0
   let skipped = 0
 
-  for (const group of chunk(arr, 1000)) {
-    await Promise.all(
-      group.map((icon) => {
-        const base = getBase(icon)
+  const prepared = arr.map((icon) => {
+    const base = getBase(icon)
+    const dest = `i/${base.source}`
+    const newFileName = base.skipSubstr
+      ? base.fileName
+      : base.fileName.substring(base.source.length + 2)
+    const newImgPath = join(dest, newFileName)
+    return { base, dest, newImgPath, sortKey: trimImgPath(newImgPath, rootDir), key: itemKey(base) }
+  })
 
-        const dest = `i/${base.source}`
-        if (!existedDirs.has(dest)) {
-          mkdirSync(pathResolve(PROJECT_ROOT, dest))
-          existedDirs.add(dest)
-        }
+  const toProcess: typeof prepared = []
+  const batchKeys = new Set<string>()
+  for (const item of prepared) {
+    if (runItems?.has(item.key) || batchKeys.has(item.key)) {
+      onAdd(false, arr.length, item.base)
+      skipped++
+      bar?.tick(1, { copied, skipped })
+      continue
+    }
+    batchKeys.add(item.key)
+    toProcess.push(item)
+  }
 
-        const newFileName = base.skipSubstr
-          ? base.fileName
-          : base.fileName.substring(base.source.length + 2)
+  const vanilla = toProcess
+    .filter(item => item.base.source === 'minecraft')
+    .sort((a, b) => a.sortKey.localeCompare(b.sortKey))
+  const other = toProcess
+    .filter(item => item.base.source !== 'minecraft')
+    .sort((a, b) => a.sortKey.localeCompare(b.sortKey))
 
-        const p = appendImage(base.filePath, join(dest, newFileName), base)
-        p.then((res) => {
-          tree.add({ ...base, imgHash: res.imgHash })
-          onAdd(!!res.isAdded, arr.length, base)
-          if (res.isAdded)
-            copied++
-          else
-            skipped++
-          bar?.tick(1, { copied, skipped })
-        })
-        return p
-      }),
-    )
+  for (const phase of [vanilla, other]) {
+    for (const group of chunk(phase, 1000)) {
+      const hashed = await Promise.all(
+        group.map(async (item) => {
+          if (oldPathHash) {
+            const oldHash = tree.get(item.base.source, item.base.entry, item.base.meta, item.base.nbtHash)
+            const existing = oldHash ? asset.images[oldHash] : undefined
+            if (oldHash && existing && pathPriority(item.sortKey) <= pathPriority(existing))
+              return { ...item, imgHash: oldHash }
+          }
+          return { ...item, imgHash: await getHash(item.base.filePath) }
+        }),
+      )
+
+      // Serialize items that share an imgHash within the chunk so a copy failure
+      // rolls back cleanly and allows the next item with that hash to copy.
+      const byHash = new Map<string, typeof hashed>()
+      for (const item of hashed) {
+        const list = byHash.get(item.imgHash)
+        if (list)
+          list.push(item)
+        else
+          byHash.set(item.imgHash, [item])
+      }
+
+      await Promise.all(
+        [...byHash.values()].map(async (items) => {
+          for (const item of items) {
+            if (!existedDirs.has(item.dest)) {
+              mkdirSync(pathResolve(rootDir, item.dest), { recursive: true })
+              existedDirs.add(item.dest)
+            }
+            const res = await appendImage(item.base.filePath, item.newImgPath, item.base, rootDir, item.imgHash)
+            if (asset.images[res.imgHash]) {
+              tree.add({ ...item.base, imgHash: res.imgHash }, true)
+              runItems?.add(item.key)
+            }
+            onAdd(!!res.isAdded, arr.length, item.base)
+            if (res.isAdded)
+              copied++
+            else
+              skipped++
+            bar?.tick(1, { copied, skipped })
+          }
+        }),
+      )
+    }
   }
 
   bar?.done({ copied, skipped })

@@ -17,7 +17,7 @@ import { dbNameById, dbNamesByName } from './tool/db.js'
  * @example Use (fluid) postfix to get a fluid | [Enriched Lava] (fluid) => fluid/enrichedlava
  * @example Predefined placeholders | [<placeholder:pickaxe:3>][<placeholder:jackhammer:15>][<placeholder:null>] => placeholder/pickaxe__3,placeholder/jackhammer__15,placeholder/null
  */
-const whitelistSources = ['minecraft', 'gas', 'fluid', 'placeholder']
+const whitelistSources = ['minecraft', 'gas', 'fluid', 'placeholder', 'aspect', 'particle']
 
 export interface AssetExOptions {
   /** Modpack shorthand (`e2ee`) to filter sources by, or nothing for all items. */

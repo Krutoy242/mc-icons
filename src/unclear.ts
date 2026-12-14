@@ -11,16 +11,35 @@ import { countBy, uniqBy } from './lib/fp.js'
 import { PROJECT_ROOT } from './lib/projectRoot.js'
 import { pick } from './picker/index.js'
 
+const MAX_LINE_CONTEXT = 120
+
 function linesOfMatch(match: RgxExecIconMatch, lines = 0): string {
-  let k = lines
-  let start = match.index
-  while (start-- && (match.input[start] !== '\n' || k--));
+  const input = match.input
+  let start = input.lastIndexOf('\n', match.index - 1) + 1
+  for (let k = 0; k < lines && start > 0; k++)
+    start = input.lastIndexOf('\n', start - 2) + 1
 
-  k = lines
-  let end = match.index
-  while (match.input.length > ++end && (match.input[end] !== '\n' || k--));
+  let end = input.indexOf('\n', match.index + match[0].length)
+  if (end === -1)
+    end = input.length
+  for (let k = 0; k < lines && end < input.length; k++) {
+    const next = input.indexOf('\n', end + 1)
+    end = next === -1 ? input.length : next
+  }
 
-  return ` in line:\n${chalk.gray(match.input.substring(start, end))}`
+  let snippet = input.slice(start, end).replace(/\r/g, '')
+  if (snippet.length > MAX_LINE_CONTEXT) {
+    const relStart = Math.max(0, match.index - start)
+    const relEnd = Math.min(snippet.length, relStart + match[0].length)
+    const pad = Math.max(0, Math.floor((MAX_LINE_CONTEXT - (relEnd - relStart)) / 2))
+    const winStart = Math.max(0, relStart - pad)
+    const winEnd = Math.min(snippet.length, winStart + MAX_LINE_CONTEXT)
+    const prefix = winStart > 0 ? '…' : ''
+    const suffix = winEnd < snippet.length ? '…' : ''
+    snippet = `${prefix}${snippet.slice(winStart, winEnd)}${suffix}`
+  }
+
+  return ` in line:\n${chalk.gray(snippet)}`
 }
 
 function isRemote(repo: string): boolean {

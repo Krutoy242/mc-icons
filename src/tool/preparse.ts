@@ -9,10 +9,10 @@ import { defineCommand, runMain } from 'citty'
 import fast_glob from 'fast-glob'
 import iconIterator from 'mc-iexporter-iterator'
 
-import getNameMap, { iTypePrefix } from 'mc-jeiexporter/build/NameMap'
+import getNameMap, { iTypePrefix } from 'mc-jeiexporter/build/NameMap.js'
 import { PROJECT_ROOT } from '../lib/projectRoot.js'
 import { asset, saveAssets } from './assets.js'
-import { appendImage, grabImages, initOld } from './images.js'
+import { appendImage, beginRun, endRun, grabImages, initOld, resetOldPathHash } from './images.js'
 import { parseJEIEFiles } from './jeie.js'
 import { category } from './log.js'
 import { appendNames } from './names.js'
@@ -90,134 +90,143 @@ function sanitizeNameMap(jsonTxt: string, log: (msg: string) => void): string {
   return JSON.stringify(out)
 }
 
+export function parseModlistJson(raw: string): Record<string, { modId: string, name: string }> {
+  return JSON.parse(raw.replace(/^\uFEFF/, '')) as Record<string, { modId: string, name: string }>
+}
+
 export async function init(argv: PreparseArgs) {
   let log = category('Preparation')
   let stageStart = performance.now()
+  beginRun()
+  try {
+    if (argv.overwrite) {
+      resetOldPathHash()
+      log('Generating placeholders...')
+      await generatePlaceholders()
+      reportStage(log, 'Preparation', stageStart, { placeholders: 16 * 6 })
+    }
+    else {
+      const label = 'Skipping overwriting, init present icons...'
+      log(label)
+      await registerPlaceholders()
+      await initOld((current, total, skipped) => log(
+        `${label}\n${chalk.green(current)} / ${chalk.hex('#007700')(total)} ${chalk.gray('skipped:')} ${chalk.hex('#888888')(skipped)}`,
+      ))
+      reportStage(log, 'Preparation', stageStart, { images: Object.keys(asset.images).length })
+    }
 
-  if (argv.overwrite) {
-    log('Generating placeholders...')
-    await generatePlaceholders()
-    reportStage(log, 'Preparation', stageStart, { placeholders: 16 * 6 })
-  }
-  else {
-    const label = 'Skipping overwriting, init present icons...'
-    log(label)
-    await registerPlaceholders()
-    await initOld((current, total, skipped) => log(
-      `${label}\n${chalk.green(current)} / ${chalk.hex('#007700')(total)} ${chalk.gray('skipped:')} ${chalk.hex('#888888')(skipped)}`,
-    ))
-    reportStage(log, 'Preparation', stageStart, { images: Object.keys(asset.images).length })
-  }
-
-  log = category('JEIExporter')
-  stageStart = performance.now()
-  log('Open JEIExporter nameMap.json...')
-  const nameMap = getNameMap(
-    sanitizeNameMap(readFileSync(join(argv.mc, '/exports/nameMap.json'), 'utf8'), log),
-  )
-
-  log('Generating nbt hash map...')
-  Object.entries(nameMap).forEach(([id, nameData]) => {
-    if (id === 'info')
-      return
-    const [_source, _name, _meta, nbtHash] = id.split(':')
-    const sNbt: string = (nameData as any)?.tag
-    addNbt(nbtHash, sNbt)
-  })
-
-  log('Grabbing icons from places...')
-
-  // Manually Predefined images
-  fast_glob.sync('*.png', { cwd: resolve(PROJECT_ROOT, 'i/placeholder') }).forEach((file) => {
-    appendImage(join('i/placeholder', file))
-  })
-
-  let skipped = 0
-  let copied = 0
-  let processed = 0
-
-  // Pure counter: the live per-file rendering is now owned by the progress bar
-  // inside `grabImages` (they'd otherwise fight over the same log region).
-  // These running totals feed the per-stage timing reports.
-  function logFileAdd(isAdded: boolean, _wholeLength: number, _base: ImageBase) {
-    processed++
-    copied += Number(isAdded)
-    skipped += Number(!isAdded)
-  }
-
-  await parseJEIEFiles([
-    ['thaumcraft.api.aspects.AspectList', 'aspect'],
-    ['lach_01298.qmd.particle.ParticleStack', 'particle', /^particle__/],
-    ['mekanism.api.gas.GasStack', 'gas', /^gas__/],
-    ['fluid', 'fluid'],
-    ['item'],
-  ], argv.mc, logFileAdd, log)
-  reportStage(log, 'JEIExporter', stageStart, { processed, copied, skipped })
-
-  if (argv.icons) {
-    log = category('Icon Exporter')
+    log = category('JEIExporter')
     stageStart = performance.now()
-    log('Getting array...')
-    processed = 0
-    const iconExporter: ItemIcon[] = []
-    // const maxIter = 1000
-    // @ts-expect-error module
-    for (const o of ((iconIterator.default ?? iconIterator) as typeof iconIterator)(
-      join(argv.mc, argv.icons),
-    )) {
-      iconExporter.push(o)
-      if (o.sNbt && o.sNbt !== '{}')
-        addNbt(o.hash, o.sNbt)
+    log('Open JEIExporter nameMap.json...')
+    const nameMap = getNameMap(
+      sanitizeNameMap(readFileSync(join(argv.mc, '/exports/nameMap.json'), 'utf8'), log),
+    )
+
+    log('Generating nbt hash map...')
+    Object.entries(nameMap).forEach(([id, nameData]) => {
+      if (id === 'info')
+        return
+      const [_source, _name, _meta, nbtHash] = id.split(':')
+      const sNbt: string = (nameData as any)?.tag
+      addNbt(nbtHash, sNbt)
+    })
+
+    log('Grabbing icons from places...')
+
+    // Manually Predefined images
+    await Promise.all(
+      fast_glob.sync('*.png', { cwd: resolve(PROJECT_ROOT, 'i/placeholder') })
+        .map(file => appendImage(resolve(PROJECT_ROOT, 'i/placeholder', file))),
+    )
+
+    let skipped = 0
+    let copied = 0
+    let processed = 0
+
+    // Pure counter: the live per-file rendering is now owned by the progress bar
+    // inside `grabImages` (they'd otherwise fight over the same log region).
+    // These running totals feed the per-stage timing reports.
+    function logFileAdd(isAdded: boolean, _wholeLength: number, _base: ImageBase) {
+      processed++
+      copied += Number(isAdded)
+      skipped += Number(!isAdded)
+    }
+
+    await parseJEIEFiles([
+      ['item'],
+      ['thaumcraft.api.aspects.AspectList', 'aspect'],
+      ['lach_01298.qmd.particle.ParticleStack', 'particle', /^particle__/],
+      ['mekanism.api.gas.GasStack', 'gas', /^gas__/],
+      ['fluid', 'fluid'],
+    ], argv.mc, logFileAdd, log)
+    reportStage(log, 'JEIExporter', stageStart, { processed, copied, skipped })
+
+    if (argv.icons) {
+      log = category('Icon Exporter')
+      stageStart = performance.now()
+      log('Getting array...')
+      processed = 0
+      const iconExporter: ItemIcon[] = []
+      // const maxIter = 1000
+      // @ts-expect-error module
+      for (const o of ((iconIterator.default ?? iconIterator) as typeof iconIterator)(
+        join(argv.mc, argv.icons),
+      )) {
+        iconExporter.push(o)
+        if (o.sNbt && o.sNbt !== '{}')
+          addNbt(o.hash, o.sNbt)
       // if (--maxIter <= 0) break
-    }
-    await grabImages(
-      iconExporter,
-      icon => ({
-        ...icon,
-        source: icon.namespace,
-        entry: icon.name,
-        fileName: `${icon.fileName}.png`,
-      }),
-      logFileAdd,
-      { log, label: 'Icon Exporter' },
-    )
-    reportStage(log, 'Icon Exporter', stageStart, { icons: iconExporter.length, processed })
-  }
-
-  log = category('Export')
-  stageStart = performance.now()
-  log('Generating item names ...')
-  appendNames(nameMap)
-
-  log('Generating mod names ...')
-  const modlist = join(argv.mc, 'config/crash_assistant/modlist.json')
-  if (existsSync(modlist)) {
-    const modlistData: Record<string, { modId: string, name: string }> = JSON.parse(
-      readFileSync(modlist, 'utf8'),
-    )
-    const modNames: Record<string, string> = {}
-    for (const entry of Object.values(modlistData)) {
-      if (entry.modId && entry.name)
-        modNames[entry.modId] = entry.name
+      }
+      await grabImages(
+        iconExporter,
+        icon => ({
+          ...icon,
+          source: icon.namespace,
+          entry: icon.name,
+          fileName: `${icon.fileName}.png`,
+        }),
+        logFileAdd,
+        { log, label: 'Icon Exporter' },
+      )
+      reportStage(log, 'Icon Exporter', stageStart, { icons: iconExporter.length, processed })
     }
 
-    for (const [id, name] of Object.entries(modNames)) {
-      asset.mods[id] = name
+    log = category('Export')
+    stageStart = performance.now()
+    log('Generating item names ...')
+    appendNames(nameMap)
+
+    log('Generating mod names ...')
+    const modlist = join(argv.mc, 'config/crash_assistant/modlist.json')
+    if (existsSync(modlist)) {
+      const modlistData = parseModlistJson(readFileSync(modlist, 'utf8'))
+      const modNames: Record<string, string> = {}
+      for (const entry of Object.values(modlistData)) {
+        if (entry.modId && entry.name)
+          modNames[entry.modId] = entry.name
+      }
+
+      for (const [id, name] of Object.entries(modNames)) {
+        asset.mods[id] = name
+      }
+
+      log('Generating modpacks data')
+      asset.modpacks[argv.modpack] = Object.keys(modNames)
+        .filter(k => asset.items[k] && Object.keys(asset.items[k]).length)
+        .sort()
+    }
+    else {
+      log(`Skipping mod names & modpacks: ${modlist} not found`)
     }
 
-    log('Generating modpacks data')
-    asset.modpacks[argv.modpack] = Object.keys(modNames)
-      .filter(k => asset.items[k] && Object.keys(asset.items[k]).length)
-      .sort()
-  }
-  else {
-    log(`Skipping mod names & modpacks: ${modlist} not found`)
-  }
+    await saveAssets(log)
 
-  await saveAssets(log)
-
-  reportStage(log, 'Export', stageStart, {
-    names: Object.keys(asset.names).length,
-    mods: Object.keys(asset.mods).length,
-  })
+    reportStage(log, 'Export', stageStart, {
+      names: Object.keys(asset.names).length,
+      mods: Object.keys(asset.mods).length,
+    })
+  }
+  finally {
+    endRun()
+  }
 }

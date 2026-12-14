@@ -32,6 +32,7 @@ import type { RgxExecIconMatch } from './iconizeMatch.js'
 import { Collector, skipAmbiguity } from './ambiguity.js'
 import { abbr, iconOf } from './dict.js'
 import { Engine } from './engine.js'
+import { capture_rgx, isItemCapture } from './iconizeMatch.js'
 import isgd from './lib/isgd.js'
 import { candidateSnippets } from './suggest.js'
 
@@ -131,7 +132,32 @@ export class McIcons {
    * (`[<minecraft:coal:1>]`).
    */
   async resolve(query: string): Promise<Resolution> {
-    const [match] = Engine.matches(query.includes('[') ? query : `[${query}]`)
+    const trimmed = query.trim()
+    let match: RgxExecIconMatch | undefined
+    if (trimmed.startsWith('[')) {
+      for (const m of Engine.matches(trimmed)) {
+        if (m.index === 0 && m[0].length === trimmed.length) {
+          match = m
+          break
+        }
+      }
+      // Reject empty brackets, markdown links, and bracketed captures rejected by isItemCapture
+      // rather than falling back to bare-name matching.
+      if (!match) {
+        if (/^\[\]$|^\[[^\][\r\n]*\]\(/.test(trimmed))
+          return { status: 'unknown', query, capture: query }
+        const raw = trimmed.matchAll(capture_rgx).next().value
+        if (raw && raw.index === 0 && raw[0].length === trimmed.length)
+          return { status: 'unknown', query, capture: query }
+      }
+    }
+    if (!match && isItemCapture(trimmed)) {
+      match = Object.assign([`[${trimmed}]`], {
+        index: 0,
+        input: `[${trimmed}]`,
+        groups: { capture: trimmed },
+      }) as RgxExecIconMatch
+    }
     if (!match)
       return { status: 'unknown', query, capture: query }
     return (await this.resolveMatch(match, skipAmbiguity, query)).resolution
@@ -161,7 +187,7 @@ export class McIcons {
   async iconify(markdown: string, options: IconifyOptions = {}): Promise<IconifyResult> {
     const { repo = DEFAULT_REPO, short = false, ambiguity = skipAmbiguity, onProgress } = options
 
-    const found: { from: string, items: { name: string, icon: string }[] }[] = []
+    const found: { start: number, end: number, items: { name: string, icon: string }[] }[] = []
     const problems: Resolution[] = []
 
     for (const match of Engine.matches(markdown)) {
@@ -175,25 +201,13 @@ export class McIcons {
         .map(entry => ({ name: entry.name, icon: iconOf(entry) }))
         .filter((item): item is { name: string, icon: string } => !!item.icon)
       if (items.length)
-        found.push({ from: match[0], items })
+        found.push({ start: match.index, end: match.index + match[0].length, items })
+      else
+        problems.push({ status: 'unknown', query: match[0], capture: match.groups.capture })
     }
 
-    // Longest capture first: `[Flag]` is a substring of `[Flag] (1)` and would
-    // otherwise consume its head, leaving a stray ` (1)` behind.
-    found.sort((a, b) => b.from.length - a.from.length)
-
-    // A capture can be gone by the time its turn comes (two identical captures
-    // in the text, or one swallowed by a longer replacement) — those get no link.
-    let rest = markdown
-    const applied = found.filter(({ from }) => {
-      if (!rest.includes(from))
-        return false
-      rest = rest.replace(from, '')
-      return true
-    })
-
     const links = await Promise.all(
-      applied.flatMap(({ items }) => items.map(async ({ icon }) => {
+      found.flatMap(({ items }) => items.map(async ({ icon }) => {
         const full = `${repo}${icon}.png`
         const link = short ? await isgd(full) : full
         onProgress?.('link')
@@ -201,16 +215,26 @@ export class McIcons {
       })),
     )
 
-    let text = markdown
+    let text = ''
+    let cursor = 0
     let k = 0
-    for (const { from, items } of applied) {
+    let replaced = 0
+    for (const { start, end, items } of found) {
+      if (start < cursor) {
+        k += items.length
+        continue
+      }
+      text += markdown.slice(cursor, start)
       const images = items
         .map(({ name }) => `![](${links[k++]} "${name.replace(/"/g, '\\"')}")`)
         .join('')
-      text = text.replace(from, () => images)
+      text += images
+      cursor = end
+      replaced++
     }
+    text += markdown.slice(cursor)
 
-    return { text, replaced: applied.length, problems }
+    return { text, replaced, problems }
   }
 
   /**
@@ -261,7 +285,7 @@ export class McIcons {
     for (const snippet of candidateSnippets(capture, target)) {
       last = snippet
       const [match] = Engine.matches(snippet)
-      if (!match)
+      if (!match || match.index !== 0 || match[0].length !== snippet.length)
         continue
       const entries = await this.engine.resolve(match, skipAmbiguity)
       if (entries?.length === 1 && entries[0].id === target.id)

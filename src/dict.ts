@@ -27,8 +27,8 @@ export interface DictEntry {
  */
 export function abbr(modname: string): string {
   return modname
-    .replace(/ ([a-z])/g, (_, r) => r.toUpperCase()) // Capitalize first letter
-    .replace(/[\Wa-z]/g, '') // Remove special chars and low
+    .replace(/(?:^|[\s_-])([a-z])/g, (_, r) => r.toUpperCase()) // Capitalize word initials
+    .replace(/[\W_a-z]/g, '') // Remove special chars and lowercase
 }
 
 /** Build an entry from a `names` row. `id` is `source:entry[:meta[:sNbt]]`. */

@@ -31,29 +31,30 @@ function clamp(v: number, lo: number, hi: number): number {
 
 export function computeLayout(input: LayoutInput): Layout {
   const { termW, termH, optionCount, longestName, promptLines } = input
+  const cellH = IMAGE_H + PADDING * 2
+  const availableH = Math.max(0, termH - promptLines - FOOTER_LINES)
+  const maxCardW = termW - IMAGE_W - GAP - PADDING * 2
 
-  if (termH < COMPACT_HEIGHT_THRESHOLD) {
-    const visibleRows = Math.max(1, termH - promptLines - FOOTER_LINES)
+  if (termH < COMPACT_HEIGHT_THRESHOLD || availableH < cellH || maxCardW < 8) {
+    const visibleRows = Math.min(availableH, optionCount)
     return {
       mode: 'compact',
       columns: 1,
-      visibleRows: Math.min(visibleRows, optionCount),
+      visibleRows,
       cellW: termW,
       cellH: 1,
-      cardW: Math.max(CARD_W_MIN, termW - 4),
+      cardW: Math.max(1, termW - 4),
     }
   }
 
-  const cardW = clamp(longestName, CARD_W_MIN, CARD_W_MAX)
+  const cardW = Math.min(clamp(longestName, CARD_W_MIN, CARD_W_MAX), maxCardW)
   const cellInnerW = IMAGE_W + GAP + cardW
   const cellW = cellInnerW + PADDING * 2
-  const cellH = IMAGE_H + PADDING * 2
 
   // Cells overlap their borders by 1 char (negative margins),
   // so N columns occupy: cellW * N - (N - 1) = cellW * N - N + 1
   // Solving for N: N = floor((termW - 1) / (cellW - 1))
   const columns = Math.max(1, Math.floor((termW - 1) / (cellW - 1)))
-  const availableH = termH - promptLines - FOOTER_LINES
   const rowsByH = Math.max(1, Math.floor((availableH - 1) / (cellH - 1)))
   const totalRows = Math.ceil(optionCount / columns)
   const visibleRows = Math.max(1, Math.min(rowsByH, totalRows))

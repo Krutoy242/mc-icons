@@ -14,7 +14,8 @@ export interface NavState {
 export type NavKey = 'up' | 'down' | 'left' | 'right'
 
 export function step(state: NavState, key: NavKey, meta: NavMeta): NavState {
-  const { total, columns, visibleRows } = meta
+  const { total, columns } = meta
+  const visibleRows = Math.max(1, meta.visibleRows)
   if (total <= 0)
     return state
 
@@ -22,6 +23,7 @@ export function step(state: NavState, key: NavKey, meta: NavMeta): NavState {
   const row = Math.floor(cur / columns)
   const col = cur % columns
   const lastRow = Math.floor((total - 1) / columns)
+  const maxScroll = Math.max(0, lastRow - visibleRows + 1)
 
   let nextCursor = cur
 
@@ -57,13 +59,18 @@ export function step(state: NavState, key: NavKey, meta: NavMeta): NavState {
     }
   }
 
+  let scroll = Math.max(0, Math.min(state.scroll, maxScroll))
+  if (row < scroll)
+    scroll = row
+  else if (row >= scroll + visibleRows)
+    scroll = Math.min(maxScroll, row - visibleRows + 1)
+
   const nextRow = Math.floor(nextCursor / columns)
-  let scroll = state.scroll
   if (nextRow < scroll)
     scroll = nextRow
   else if (nextRow >= scroll + visibleRows)
     scroll = nextRow - visibleRows + 1
-  scroll = Math.max(0, Math.min(scroll, Math.max(0, lastRow - visibleRows + 1)))
+  scroll = Math.max(0, Math.min(scroll, maxScroll))
 
   return { cursor: nextCursor, scroll }
 }
@@ -81,9 +88,20 @@ function reducer(state: NavState, action: Action): NavState {
 
 export function useGridNavigation(meta: NavMeta) {
   const [state, dispatch] = useReducer(reducer, { cursor: 0, scroll: 0 })
+  const visibleRows = Math.max(1, meta.visibleRows)
+  const cursor = Math.min(state.cursor, Math.max(0, meta.total - 1))
+  const lastRow = meta.total > 0 ? Math.floor((meta.total - 1) / meta.columns) : 0
+  const maxScroll = Math.max(0, lastRow - visibleRows + 1)
+  const curRow = Math.floor(cursor / meta.columns)
+  let scroll = Math.max(0, Math.min(state.scroll, maxScroll))
+  if (curRow < scroll)
+    scroll = curRow
+  else if (curRow >= scroll + visibleRows)
+    scroll = Math.min(maxScroll, curRow - visibleRows + 1)
+
   return {
-    cursor: Math.min(state.cursor, Math.max(0, meta.total - 1)),
-    scroll: state.scroll,
+    cursor,
+    scroll,
     onKey: (key: NavKey) => dispatch({ type: 'key', key, meta }),
   }
 }

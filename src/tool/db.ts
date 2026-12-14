@@ -314,6 +314,7 @@ export function writeStore(
     }
   })
   tx()
+  db.exec('VACUUM')
 
   // Final exact count (covers the sub-PROGRESS_EVERY remainder).
   onProgress?.(rows)
@@ -375,7 +376,7 @@ export function computeStoreDigest(data: Partial<StoreData>): string {
   if (data.modpacks) {
     const rows: string[] = []
     for (const [shorthand, sources] of Object.entries(data.modpacks)) {
-      for (const source of sources.sort())
+      for (const source of sources.slice().sort())
         rows.push(`${shorthand}\x01${source}`)
     }
     for (const r of rows.sort())

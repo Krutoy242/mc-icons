@@ -200,31 +200,31 @@ function stageOutputs(): void {
   }
 }
 
-const main = defineCommand({
+export const main = defineCommand({
   meta: {
     name: 'data',
     description: 'Regenerate the icon database from your Minecraft instance and stage the result.',
   },
   args: {
-    'reconfigure': {
+    reconfigure: {
       type: 'boolean',
       description: 'Re-run the interactive setup even if a config already exists',
       default: false,
     },
-    'no-overwrite': {
+    overwrite: {
       type: 'boolean',
-      description: 'Keep existing .png files, only fill in missing data',
-      default: false,
+      description: 'Overwrite existing .png files (pass --no-overwrite to keep them)',
+      default: true,
     },
-    'prune': {
+    prune: {
       type: 'boolean',
       description: 'Prune over-common icons after regenerating',
       default: false,
     },
-    'no-stage': {
+    stage: {
       type: 'boolean',
-      description: 'Do not git-add the result',
-      default: false,
+      description: 'Git-add the result (pass --no-stage to skip)',
+      default: true,
     },
   },
   async run({ args }) {
@@ -235,13 +235,13 @@ const main = defineCommand({
       mc: cfg.mc,
       modpack: cfg.modpack,
       icons: cfg.icons || undefined,
-      overwrite: !args['no-overwrite'],
+      overwrite: args.overwrite,
     })
 
     if (args.prune)
       await prune()
 
-    if (!args['no-stage'])
+    if (args.stage)
       stageOutputs()
 
     console.log(chalk.green.bold('\n✓ Data regenerated.'))
@@ -249,4 +249,5 @@ const main = defineCommand({
   },
 })
 
-runMain(main)
+if (import.meta.main)
+  runMain(main)

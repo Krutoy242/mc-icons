@@ -13,7 +13,7 @@ interface Props {
 
 export function Grid({ options, cursor, scroll, layout }: Props) {
   const { columns, visibleRows, cellW, cellH, cardW } = layout
-  const rows: React.ReactNode[] = []
+  const rowNodes: { key: number, cells: React.ReactNode[] }[] = []
   const startRow = scroll
   const endRow = scroll + visibleRows
 
@@ -36,12 +36,16 @@ export function Grid({ options, cursor, scroll, layout }: Props) {
     }
     if (cells.length === 0)
       break
-    rows.push(
-      <Box key={r} flexDirection="row" marginBottom={-1}>
-        {cells}
-      </Box>,
-    )
+    rowNodes.push({ key: r, cells })
   }
 
-  return <Box flexDirection="column">{rows}</Box>
+  return (
+    <Box flexDirection="column">
+      {rowNodes.map((row, idx) => (
+        <Box key={row.key} flexDirection="row" marginBottom={idx < rowNodes.length - 1 ? -1 : 0}>
+          {row.cells}
+        </Box>
+      ))}
+    </Box>
+  )
 }

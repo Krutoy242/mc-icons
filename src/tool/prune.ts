@@ -1,16 +1,17 @@
 import { unlink } from 'node:fs/promises'
+import { resolve } from 'node:path'
 import process from 'node:process'
 import fast_glob from 'fast-glob'
 import { callInChunks } from '../lib/chunk.js'
 import { PROJECT_ROOT } from '../lib/projectRoot.js'
 
-export default async function prune() {
-  const dirs = fast_glob.sync('i/*', { onlyDirectories: true, cwd: PROJECT_ROOT })
+export default async function prune(rootDir = PROJECT_ROOT) {
+  const dirs = fast_glob.sync('i/*', { onlyDirectories: true, cwd: rootDir })
 
   console.log('Total Directories:', dirs.length)
 
   for (const dir of dirs) {
-    const allImages = fast_glob.sync(`${dir}/*.png`, { cwd: PROJECT_ROOT })
+    const allImages = fast_glob.sync(`${dir}/*.png`, { cwd: rootDir })
     // console.log('  In folder', dir, '-', allImages.length)
 
     const map = new Map<string, string[]>()
@@ -28,7 +29,7 @@ export default async function prune() {
 
     await callInChunks(
       [...map].filter(([,paths]) => paths.length >= removeTreshold),
-      ([,paths]) => Promise.all(paths.map(f => unlink(f))),
+      ([,paths]) => Promise.all(paths.map(f => unlink(resolve(rootDir, f)))),
     )
   }
 }

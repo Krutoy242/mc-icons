@@ -135,18 +135,24 @@ export async function saveAssets(log?: (...args: any[]) => void) {
 
         return imgPath === 'placeholder/null' ? undefined : imgPath
       })
-      // Keep the first occurrence of each distinct image path, dropping
-      // undefined and later duplicates. Was O(m²) (nested i<j scan) — the
-      // Set makes it O(m) and was the cause of the multi-minute "Saving
-      // assets" stall on names with large id lists.
-      const seen = new Set<string>()
-      const arr = list.filter((_id, j) => {
+      // Keep one entry per distinct image path, preferring vanilla `minecraft:*`
+      // over alphabetically earlier mods while staying O(m).
+      const seen = new Map<string, number>()
+      const arr: string[] = []
+      for (let j = 0; j < list.length; j++) {
         const p = imgPaths[j]
-        if (p === undefined || seen.has(p))
-          return false
-        seen.add(p)
-        return true
-      })
+        if (p === undefined)
+          continue
+        const id = list[j]
+        const prevIdx = seen.get(p)
+        if (prevIdx === undefined) {
+          seen.set(p, arr.length)
+          arr.push(id)
+        }
+        else if (id.startsWith('minecraft:') && !arr[prevIdx].startsWith('minecraft:')) {
+          arr[prevIdx] = id
+        }
+      }
       if (arr.length) {
         store.names[name] = arr
       }
@@ -157,6 +163,23 @@ export async function saveAssets(log?: (...args: any[]) => void) {
     }
 
     nameBar?.done({ kept })
+  }
+
+  // Prune unreferenced image hashes left behind by hash updates (keep placeholder/* for dedup)
+  if (store.images && store.items) {
+    const usedHashes = new Set<string>()
+    for (const entries of Object.values(store.items)) {
+      for (const metas of Object.values(entries)) {
+        for (const nbts of Object.values(metas)) {
+          for (const hash of Object.values(nbts))
+            usedHashes.add(hash)
+        }
+      }
+    }
+    for (const [hash, imgPath] of Object.entries(store.images)) {
+      if (!usedHashes.has(hash) && !imgPath.startsWith('placeholder/'))
+        delete store.images[hash]
+    }
   }
 
   const data = store as Parameters<typeof writeStore>[0]

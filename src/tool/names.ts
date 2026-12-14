@@ -1,6 +1,5 @@
 import type { NameMap } from 'mc-jeiexporter/build/NameMap'
-import { getIcon } from '..'
-import { uniqBy } from '../lib/fp.js'
+import { getIcon } from '../getIcon.js'
 
 import { asset } from './assets.js'
 
@@ -28,12 +27,34 @@ export function appendNames(nameMap: NameMap) {
     return [source, entry, meta, rest.join(':')]
   }
 
-  // Remove duplicates
+  function safeIcon(fullId: string): string | undefined {
+    try {
+      return getIcon(getBase(fullId))
+    }
+    catch {
+      return undefined
+    }
+  }
+
+  // Remove duplicates per distinct icon path, preferring vanilla `minecraft:*`
   Object.entries(asset.names).forEach(([name, items]) => {
-    const uniq = uniqBy(
-      items.map(i => ({ item: i, path: getIcon(getBase(i)) })),
-      o => o.path,
-    )
-    asset.names[name] = uniq.map(u => u.item)
+    const seen = new Map<string, number>()
+    const deduped: string[] = []
+    for (const item of items) {
+      const path = safeIcon(item)
+      if (path === undefined) {
+        deduped.push(item)
+        continue
+      }
+      const prevIdx = seen.get(path)
+      if (prevIdx === undefined) {
+        seen.set(path, deduped.length)
+        deduped.push(item)
+      }
+      else if (item.startsWith('minecraft:') && !deduped[prevIdx].startsWith('minecraft:')) {
+        deduped[prevIdx] = item
+      }
+    }
+    asset.names[name] = deduped
   })
 }

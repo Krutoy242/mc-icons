@@ -5,6 +5,10 @@ import { BKTree } from 'mnemonist'
 
 const distance = (a: string, b: string) => levenshtein.get(a, b)
 
+function maxFuzzyDistance(len: number, threshold: number): number {
+  return Math.max(threshold, Math.min(4, Math.floor(len * 0.4)))
+}
+
 /**
  * Original O(N) resolver: Levenshtein distance against every dictionary
  * entry, then full sort. Kept for benchmarking / fallback.
@@ -15,14 +19,22 @@ export function linearResolve(
   threshold: number,
   max: number,
 ): DictEntry[] {
+  const safeThreshold = Number.isFinite(threshold) ? Math.max(0, threshold) : 0
+  const safeMax = Number.isFinite(max) ? Math.max(0, max) : 0
+  if (!entries.length)
+    return []
   const capture_low = capture.toLowerCase()
+  const maxDist = maxFuzzyDistance(capture_low.length, safeThreshold)
   const levDict = entries
     .map(o => [levenshtein.get(o.name_low, capture_low), o] as [number, DictEntry])
+    .filter(([d]) => d <= maxDist)
     .sort((a, b) => a[0] - b[0])
+  if (!levDict.length)
+    return []
   const t1 = levDict[0][0]
   const t2 = levDict[1]?.[0] ?? Infinity
-  const isThresholdPass = t1 < t2 && t1 <= threshold
-  return isThresholdPass ? [levDict[0][1]] : levDict.map(o => o[1]).slice(0, max)
+  const isThresholdPass = t1 < t2 && t1 <= safeThreshold
+  return isThresholdPass ? [levDict[0][1]] : levDict.map(o => o[1]).slice(0, safeMax)
 }
 
 /**
@@ -39,9 +51,6 @@ export class FuzzyResolver {
   private byName = new Map<string, DictEntry[]>()
   private order = new Map<DictEntry, number>()
 
-  /** Largest radius we will grow to before giving up gathering `max` entries. */
-  private static readonly RADIUS_CAP = 32
-
   constructor(entries: DictEntry[]) {
     entries.forEach((entry, index) => {
       this.order.set(entry, index)
@@ -55,10 +64,17 @@ export class FuzzyResolver {
   }
 
   resolve(capture: string, threshold: number, max: number): DictEntry[] {
+    if (!this.byName.size)
+      return []
+    const safeThreshold = Number.isFinite(threshold) ? Math.max(0, threshold) : 0
+    const safeMax = Number.isFinite(max) ? Math.max(0, max) : 0
     const capture_low = capture.toLowerCase()
+    const maxDist = maxFuzzyDistance(capture_low.length, safeThreshold)
 
-    // Grow the radius until we have at least `max` candidate entries
-    let radius = 1
+    // Grow the radius up to maxDist until we have enough candidates to check
+    // threshold uniqueness (at least 2 when safeThreshold > 0) and satisfy `safeMax`.
+    const minNeeded = Math.max(safeMax, safeThreshold > 0 ? 2 : 0)
+    let radius = Math.min(maxDist, Math.max(1, safeThreshold))
     let hits: { item: string, distance: number }[] = []
     while (true) {
       hits = this.tree.search(radius, capture_low) as typeof hits
@@ -66,9 +82,9 @@ export class FuzzyResolver {
         (n, h) => n + (this.byName.get(h.item)?.length ?? 0),
         0,
       )
-      if (count >= max || radius >= FuzzyResolver.RADIUS_CAP)
+      if (count >= minNeeded || radius >= maxDist)
         break
-      radius *= 2
+      radius = Math.min(maxDist, Math.max(1, radius * 2))
     }
 
     const scored: [number, DictEntry][] = []
@@ -82,9 +98,9 @@ export class FuzzyResolver {
 
     const t1 = scored[0]?.[0] ?? Infinity
     const t2 = scored[1]?.[0] ?? Infinity
-    const isThresholdPass = t1 < t2 && t1 <= threshold
+    const isThresholdPass = t1 < t2 && t1 <= safeThreshold
     return isThresholdPass
       ? [scored[0][1]]
-      : scored.map(s => s[1]).slice(0, max)
+      : scored.map(s => s[1]).slice(0, safeMax)
   }
 }

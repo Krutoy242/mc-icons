@@ -20,11 +20,14 @@ import { escapeRegExp, uniqBy } from './lib/fp.js'
  * are dropped entirely — they only add noise to a choice between namesakes.
  */
 export function rankCandidates(capture: string, entries: DictEntry[]): DictEntry[] {
-  const exact = entries.filter(r => r.name_low === capture.toLowerCase())
+  const trimmed = capture.trim()
+  const low = trimmed.toLowerCase()
+  const exact = entries.filter(r => r.name_low === low)
   const ranked = exact.length > 1 ? exact : [...entries]
 
-  const rgx = new RegExp(escapeRegExp(capture), 'i')
-  ranked.sort((a, b) => Number(rgx.test(b.name)) - Number(rgx.test(a.name)))
+  const rgx = new RegExp(escapeRegExp(trimmed), 'i')
+  const score = (e: DictEntry) => (e.name_low === low ? 2 : rgx.test(e.name) ? 1 : 0)
+  ranked.sort((a, b) => score(b) - score(a))
   return ranked
 }
 

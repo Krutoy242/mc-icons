@@ -4,8 +4,6 @@ import { iconOf } from './dict.js'
 import { refine } from './modifiers.js'
 import { rankCandidates } from './suggest.js'
 
-type Promisable<T> = T | Promise<T>
-
 export interface RgxExecIconMatch extends RegExpMatchArray {
   index: number
   input: string
@@ -36,7 +34,7 @@ export interface MatchDeps {
  * @example Ignore markdown links | [docs](https://example.com) => (none)
  */
 export const capture_rgx
-  = /\[(?<capture>[^\][]+)\](?!\()(?<tail>\s+\((?<option>[^)]+)\))?/g
+  = /\[(?<capture><[^>\r\n]+>|[^\][\r\n]+)\](?!\()(?<tail>[ \t]+\((?<option>[^)\r\n]+)\))?/g
 
 /**
  * Narrow results by the trailing `(option)`: a bare number filters by metadata,
@@ -63,8 +61,8 @@ export function filterByOption(result: DictEntry[], option?: string): DictEntry[
   )
 }
 
-/** Brackets markdown itself owns: a task-list checkbox and GitHub's alert markers. */
-const NOT_AN_ITEM = /^(?:x|!(?:note|tip|important|warning|caution))$/i
+/** Brackets markdown itself owns: task-list checkboxes, GitHub alerts, and version headers. */
+const NOT_AN_ITEM = /^(?:x|!(?:note|tip|important|warning|caution)|v?\d+(?:\.\d+)+(?:[-+][\w.-]+)?)$/i
 
 /**
  * Whether a capture is worth looking up at all. Task lists and alert markers
@@ -113,34 +111,53 @@ export async function iconizeMatch(
    */
   const { capture, modifierFilter } = refine(rawCapture)
 
-  // Filters that could help reduce result variants
-  const filterSteps: ((
-    d: DictEntry[],
-  ) => Promisable<[DictEntry[], boolean | undefined]>)[] = [
-    d => [d, false],
-    d => [filterByOption(d, option), false],
-    d => [[...new Map(d.map(e => [iconOf(e), e])).values()], false], // Same image filter
-    d => modifierFilter(d),
-  ]
-
-  let result: DictEntry[] = []
   for await (const [stage, list] of attempts()) {
     if (!list?.length)
       continue
 
-    result = list
-    let final
-    for (const filter of filterSteps) {
-      ;[result, final] = await filter(result)
-      if (result.length === 1 || final)
-        return result
+    let result = filterByOption(list, option)
+    if (!result.length)
+      continue
+
+    // Same image filter: collapse duplicates sharing a real icon, preferring vanilla `minecraft`
+    // over earlier mods so alphabetical ordering never evicts a vanilla entry.
+    const seenIcons = new Map<string, number>()
+    const deduped: DictEntry[] = []
+    for (const e of result) {
+      const icon = iconOf(e)
+      if (icon === undefined) {
+        deduped.push(e)
+        continue
+      }
+      const prevIdx = seenIcons.get(icon)
+      if (prevIdx === undefined) {
+        seenIcons.set(icon, deduped.length)
+        deduped.push(e)
+      }
+      else if (e.source === 'minecraft' && deduped[prevIdx].source !== 'minecraft') {
+        deduped[prevIdx] = e
+      }
+    }
+    result = deduped
+
+    let final: boolean | undefined
+    ;[result, final] = await modifierFilter(result)
+    if (!result.length)
+      continue
+    if (final || result.length === 1)
+      return result
+
+    if (stage === 'name') {
+      const fromMC = result.filter(r => r.source === 'minecraft')
+      if (fromMC.length === 1)
+        return fromMC
     }
 
     // Attempts found items, but we still have too many
     if (result.length > 1) {
       const resolved = await deps.ambiguity.pick(
         rawCapture,
-        rankCandidates(rawCapture, result),
+        rankCandidates(capture, result),
         match,
         stage,
       )
@@ -156,14 +173,7 @@ export async function iconizeMatch(
     yield ['id', deps.byCommandString(capture)]
 
     // Exact lowercase name [Coal]
-    const exacts = deps.byName(capture)
-    if (exacts.length) {
-      // Exact one item from Minecraft - this probably what user want
-      const fromMC = exacts.filter(r => r.source === 'minecraft')
-      if (fromMC.length === 1)
-        yield ['name', fromMC]
-      yield ['name', exacts]
-    }
+    yield ['name', deps.byName(capture)]
 
     // Trie search [NanoSuit]
     // Ends here if result have members
