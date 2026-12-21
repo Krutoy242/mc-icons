@@ -975,6 +975,37 @@ describe('regressions', () => {
     }
   })
 
+  it('appendNames skips meta 32767 wildcards so they do not shadow concrete meta 0 entries', () => {
+    const fakeNames: Record<string, string[]> = {}
+    const fakeItems = {
+      forestry: { wax_cast: { 0: { '': 'h1' } } },
+      minecraft: { chainmail_helmet: { 0: { '': 'h2' } } },
+    }
+    const fakeImages = { h1: 'forestry/wax_cast__0', h2: 'minecraft/chainmail_helmet__0' }
+    const spies = [
+      vi.spyOn(asset, 'items', 'get').mockReturnValue(fakeItems),
+      vi.spyOn(asset, 'images', 'get').mockReturnValue(fakeImages),
+      vi.spyOn(asset, 'nbt', 'get').mockReturnValue({}),
+      vi.spyOn(asset, 'mods', 'get').mockReturnValue({}),
+      vi.spyOn(asset, 'names', 'get').mockReturnValue(fakeNames),
+    ]
+    try {
+      appendNames({
+        'forestry:wax_cast:32767': { name: 'Wax Cast' },
+        'forestry:wax_cast:0': { name: 'Wax Cast' },
+        'minecraft:chainmail_helmet:32767': { name: 'Chain Helmet' },
+        'minecraft:chainmail_helmet:0': { name: 'Chain Helmet' },
+      } as any)
+
+      expect(fakeNames['Wax Cast']).toEqual(['forestry:wax_cast:0'])
+      expect(fakeNames['Chain Helmet']).toEqual(['minecraft:chainmail_helmet:0'])
+    }
+    finally {
+      for (const s of spies)
+        s.mockRestore()
+    }
+  })
+
   it('tree.add preserves existing hash by default and replaces it when overwrite=true', () => {
     const fakeItems: Record<string, any> = {}
     const spy = vi.spyOn(asset, 'items', 'get').mockReturnValue(fakeItems)

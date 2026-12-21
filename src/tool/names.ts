@@ -11,8 +11,8 @@ export function appendNames(nameMap: NameMap) {
     const data = v as NameMap[keyof NameMap]
     const [source, entry, meta] = k.split(':')
     const snbt = data.tag ?? ''
-    if (source === 'ore')
-      return // Skip ores
+    if (source === 'ore' || meta === '32767')
+      return // Skip ores and wildcards
 
     const display = data.name.replace(/§./g, '')
     const fullId
